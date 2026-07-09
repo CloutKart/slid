@@ -22,6 +22,18 @@ function isAllowed(email?: string | null): boolean {
 export const { handlers, auth, signIn, signOut } = NextAuth({
   secret: process.env.NEXTAUTH_SECRET,
   trustHost: true,
+  debug: true,
+  logger: {
+    error(error: Error) {
+      console.error("[auth:error]", error);
+    },
+    warn(code: string) {
+      console.warn("[auth:warn]", code);
+    },
+    debug(code: string, metadata: unknown) {
+      console.log("[auth:debug]", code, metadata);
+    },
+  },
   session: { strategy: "jwt" },
   providers: [
     {
