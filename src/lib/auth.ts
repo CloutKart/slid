@@ -1,4 +1,6 @@
+import { inspect } from "node:util";
 import NextAuth from "next-auth";
+import Google from "next-auth/providers/google";
 import { getOrCreateUser } from "@/lib/db";
 import { saveEmailAccount } from "@/lib/email-account";
 
@@ -25,7 +27,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   debug: true,
   logger: {
     error(error: Error) {
-      console.error("[auth:error]", error);
+      const e = error as Error & { cause?: unknown };
+      console.error("[auth:error]", e.name, "-", e.message);
+      if (e.cause) console.error("[auth:error:cause]", inspect(e.cause, { depth: 6 }));
     },
     warn(code: string) {
       console.warn("[auth:warn]", code);
@@ -36,39 +40,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
   session: { strategy: "jwt" },
   providers: [
-    {
-      id: "google",
-      name: "Google",
-      type: "oauth",
+    Google({
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      checks: ["state"],
       authorization: {
-        url: "https://accounts.google.com/o/oauth2/v2/auth",
         params: {
           scope: `openid email profile ${GMAIL_SCOPE} ${CALENDAR_SCOPE}`,
           access_type: "offline", // ask for a refresh token
           prompt: "consent", // force re-consent so the refresh token is returned
-          response_type: "code",
         },
       },
-      token: "https://oauth2.googleapis.com/token",
-      userinfo: "https://openidconnect.googleapis.com/v1/userinfo",
-      profile(profile) {
-        const p = profile as {
-          sub: string;
-          name?: string;
-          email?: string;
-          picture?: string;
-        };
-        return {
-          id: p.sub,
-          name: p.name,
-          email: p.email,
-          image: p.picture,
-        };
-      },
-    },
+    }),
   ],
   callbacks: {
     async signIn({ user }) {
@@ -78,7 +60,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // `user`/`account` are present only on the initial sign-in. Upsert app_user,
       // cache id + role on the token, and store the encrypted Gmail tokens.
       if (user?.email) {
-        const record = await getOrCreateUser(user.email, user.name ?? null);
+        let record;
+        try {
+          record = await getOrCreateUser(user.email, user.name ?? null);
+        } catch (err) {
+          console.error("[jwt] getOrCreateUser failed:", err);
+          throw err;
+        }
         token.userId = record.id;
         token.role = record.role;
         if (account && (account.access_token || account.refresh_token)) {
