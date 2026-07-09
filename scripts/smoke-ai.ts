@@ -105,6 +105,9 @@ async function main() {
 
   console.log("full path via Groq stub:");
   const { server, url } = await startStub();
+  // Force the stub to be the ONLY provider (a real .env.local may set AI_* keys).
+  delete process.env.AI_API_KEY;
+  delete process.env.AI_FALLBACK_API_KEY;
   process.env.GROQ_BASE_URL = url;
   process.env.GROQ_API_KEY = "test-key";
   try {

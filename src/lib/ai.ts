@@ -6,37 +6,63 @@ import { STAGES, type Draft, type Intent, type LeadContext, type SchedulingPropo
 // extracts — it never sends anything. Every output is a suggestion a human
 // confirms. All output must be grounded in the provided thread (no invention).
 
-export function aiEnabled(): boolean {
-  return !!process.env.GROQ_API_KEY;
-}
-
 type Msg = { role: "system" | "user"; content: string };
+type Provider = { name: string; baseUrl: string; model: string; key: string };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Parse Groq's "Please try again in 940ms / 1.2s" hint into ms. */
+/** Parse a rate-limit "Please try again in 940ms / 1.2s" hint into ms. */
 function retryAfterMs(body: string): number | null {
   const m = body.match(/try again in ([\d.]+)\s*(ms|s)/i);
   if (!m) return null;
   return m[2].toLowerCase() === "s" ? Math.round(parseFloat(m[1]) * 1000) : Math.round(parseFloat(m[1]));
 }
 
-async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: number } = {}): Promise<string> {
-  const key = process.env.GROQ_API_KEY;
-  if (!key) throw new Error("GROQ_API_KEY is not set");
-  // Read config at call time so tests can point GROQ_BASE_URL at a local stub.
-  const baseUrl = process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1";
-  const model = process.env.GROQ_MODEL || "llama-3.1-8b-instant";
+/**
+ * Ordered list of OpenAI-compatible providers, tried in sequence with fail-over.
+ * Read at call time so tests/env changes take effect without a restart.
+ *   AI_*           → primary (e.g. OpenRouter)
+ *   AI_FALLBACK_*  → secondary (e.g. Cerebras direct)
+ *   GROQ_*         → final fallback (legacy default)
+ */
+function providers(): Provider[] {
+  const out: Provider[] = [];
+  const add = (name: string, key?: string, baseUrl?: string, model?: string) => {
+    if (key && baseUrl && model) out.push({ name, key, baseUrl, model });
+  };
+  add("primary", process.env.AI_API_KEY, process.env.AI_BASE_URL, process.env.AI_MODEL);
+  add("fallback", process.env.AI_FALLBACK_API_KEY, process.env.AI_FALLBACK_BASE_URL, process.env.AI_FALLBACK_MODEL);
+  if (process.env.GROQ_API_KEY) {
+    out.push({
+      name: "groq",
+      key: process.env.GROQ_API_KEY,
+      baseUrl: process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1",
+      model: process.env.GROQ_MODEL || "llama-3.1-8b-instant",
+    });
+  }
+  return out;
+}
 
+export function aiEnabled(): boolean {
+  return providers().length > 0;
+}
+
+/** One provider call, with back-off retry on 429 / 5xx. Throws on other errors
+ *  (or exhausted retries) so the caller can fail over to the next provider. */
+async function callProvider(p: Provider, messages: Msg[], opts: { json?: boolean; temperature?: number }): Promise<string> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${p.key}`, "content-type": "application/json" };
+  if (p.baseUrl.includes("openrouter")) headers["X-Title"] = "slid";
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    const res = await fetch(`${p.baseUrl}/chat/completions`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
+      headers,
       body: JSON.stringify({
-        model,
+        model: p.model,
         messages,
         temperature: opts.temperature ?? 0.3,
         ...(opts.json ? { response_format: { type: "json_object" } } : {}),
+        // OpenRouter-only: route to the highest-throughput backend for the model.
+        ...(p.baseUrl.includes("openrouter") ? { provider: { sort: "throughput" } } : {}),
       }),
     });
     if (res.ok) {
@@ -44,14 +70,28 @@ async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: n
       return json.choices?.[0]?.message?.content ?? "";
     }
     const body = await res.text();
-    // Back off + retry on rate limit (429) or transient 5xx.
-    if ((res.status === 429 || res.status >= 500) && attempt < 6) {
+    if ((res.status === 429 || res.status >= 500) && attempt < 5) {
       const wait = (res.status === 429 ? retryAfterMs(body) : null) ?? Math.min(8000, 500 * 2 ** attempt);
       await sleep(wait + 250);
       continue;
     }
-    throw new Error(`groq ${res.status}: ${body}`);
+    throw new Error(`${p.name} ${res.status}: ${body}`);
   }
+}
+
+async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: number } = {}): Promise<string> {
+  const provs = providers();
+  if (!provs.length) throw new Error("No AI provider configured (set AI_API_KEY or GROQ_API_KEY)");
+  let lastErr: unknown;
+  for (const p of provs) {
+    try {
+      return await callProvider(p, messages, opts);
+    } catch (err) {
+      lastErr = err;
+      if (provs.length > 1) console.error(`[ai] provider "${p.name}" failed, falling over:`, (err as Error).message);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("all AI providers failed");
 }
 
 /** Parse a model response as JSON, tolerating ```json fences and stray prose. */
