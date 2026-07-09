@@ -1,0 +1,110 @@
+/**
+ * Phase 6 verification:
+ *  - CSV/Sales-Navigator import parsing (pure): header aliases, first/last name,
+ *    channel inference, skip nameless rows
+ *  - anti-generic guardrail (pure): flags clichés/placeholders, passes specific copy
+ *  - analytics: stage funnel sums, reply-rate by channel, median time-to-reply
+ *  - full-text search over contacts + journal
+ *  - templates CRUD + tags set/normalize, and founder can't tag a member's card
+ *
+ * Usage: npx tsx scripts/smoke-support.ts   (DB parts need DATABASE_URL)
+ * Run AFTER npm run db:apply.
+ */
+import { parseCsv, parseImport } from "@/lib/import-csv";
+import { checkTemplated } from "@/lib/guardrail";
+
+try {
+  (process as { loadEnvFile?: (p: string) => void }).loadEnvFile?.(".env.local");
+} catch {
+  /* rely on process.env */
+}
+
+let failures = 0;
+function check(label: string, ok: boolean) {
+  console.log(`${ok ? "  ✓" : "  ✗"} ${label}`);
+  if (!ok) failures++;
+}
+
+async function main() {
+  console.log("CSV import (pure):");
+  check("parseCsv handles quoted commas", parseCsv('a,"b,c",d').length === 1 && parseCsv('a,"b,c",d')[0][1] === "b,c");
+  const salesNav = parseImport(
+    `First Name,Last Name,Company,Title,Profile Url
+Jane,Doe,Acme,CEO,https://www.linkedin.com/in/janedoe
+,,Ghost Co,,
+Bob,Roe,Kite,CTO,`,
+  );
+  check("maps Sales-Nav headers + joins first/last", salesNav.contacts[0]?.name === "Jane Doe" && salesNav.contacts[0]?.role_title === "CEO");
+  check("infers linkedin channel from profile url", salesNav.contacts[0]?.channel === "linkedin");
+  check("skips a nameless row", salesNav.skipped === 1 && salesNav.contacts.length === 2);
+  const emails = parseImport(`name,email\nAda Lovelace,ada@x.com`);
+  check("infers email channel when only email present", emails.contacts[0]?.channel === "email" && emails.contacts[0]?.email === "ada@x.com");
+
+  console.log("anti-generic guardrail (pure):");
+  check("flags a cliché template", checkTemplated("Hi there, I hope this email finds you well. Just circling back!").tooTemplated);
+  check("flags an unfilled placeholder", checkTemplated("Hey {{name}}, quick question for you.").tooTemplated);
+  check("passes specific, personal copy", !checkTemplated("Marcus — for a 6-asset batch we turn around in 5 business days, proof on day 3.").tooTemplated);
+
+  if (!process.env.DATABASE_URL) {
+    console.log("\n(skipping DB checks — DATABASE_URL not set)");
+    return finish();
+  }
+
+  const { getAnalytics } = await import("@/lib/analytics");
+  const { search } = await import("@/lib/search");
+  const { listTemplates, createTemplate, deleteTemplate } = await import("@/lib/templates");
+  const { setTags, getBoard, addContact } = await import("@/lib/queries");
+  type S = import("@/lib/session").AppSession;
+  const A = "00000000-0000-0000-0000-00000000000a";
+  const ALICE: S = { userId: A, role: "member", name: "Alice" };
+  const FOUNDER: S = { userId: "00000000-0000-0000-0000-000000000001", role: "founder", name: "Priya" };
+  const MARCUS = "a0000000-0000-0000-0000-000000000003";
+  const SOFIA = "a0000000-0000-0000-0000-000000000002";
+
+  console.log("analytics:");
+  const an = await getAnalytics(ALICE, A);
+  const stageSum = Object.values(an.stageCounts).reduce((s, n) => s + n, 0);
+  check("stage funnel sums to total contacts", stageSum === an.totalContacts && an.totalContacts > 0);
+  check("reply rates are in [0,1] per channel", an.byChannel.length > 0 && an.byChannel.every((c) => c.replyRate >= 0 && c.replyRate <= 1));
+  check("median time-to-reply is null or a number", an.medianTimeToReplyHours === null || typeof an.medianTimeToReplyHours === "number");
+
+  console.log("search:");
+  const t = await search(ALICE, A, "turnaround");
+  check("journal-body search finds Marcus", t.some((h) => h.id === MARCUS));
+  const byName = await search(ALICE, A, "Lucas");
+  check("name search finds Lucas", byName.some((h) => h.name.includes("Lucas")));
+  check("empty query returns nothing", (await search(ALICE, A, "   ")).length === 0);
+
+  console.log("templates:");
+  const before = await listTemplates(ALICE);
+  check("seeded templates load", before.length >= 2);
+  const made = await createTemplate(ALICE, `Test ${Date.now()}`, "Specific body with a 5-day turnaround.");
+  check("createTemplate returns it", !!made.id);
+  await deleteTemplate(ALICE, made.id);
+  check("deleteTemplate removes it", (await listTemplates(ALICE)).every((x) => x.id !== made.id));
+
+  console.log("tags:");
+  const tagged = await setTags(ALICE, SOFIA, ["Hot", "dtc", "hot "]);
+  check("setTags normalizes (trim/lowercase/dedupe)", JSON.stringify(tagged?.tags) === JSON.stringify(["hot", "dtc"]));
+  const board = await getBoard(ALICE, A);
+  check("tags appear on the board", board.find((c) => c.id === SOFIA)?.tags.includes("hot") === true);
+  const denied = await setTags(FOUNDER, SOFIA, ["nope"]);
+  check("founder cannot tag a member's card", denied === null);
+
+  console.log("bulk import → board:");
+  const stamp = Date.now();
+  const parsed = parseImport(`name,company,email\nImport One ${stamp},Acme,one${stamp}@x.com`);
+  for (const c of parsed.contacts) await addContact(ALICE, c);
+  const board2 = await getBoard(ALICE, A);
+  check("imported contact lands on the board", board2.some((c) => c.name === `Import One ${stamp}`));
+}
+
+function finish() {
+  console.log(failures === 0 ? "\n✓ Phase 6 smoke passed" : `\n✗ ${failures} check(s) failed`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().then(finish).catch((err) => {
+  console.error("✗ smoke-support failed to run:", err);
+  process.exit(1);
+});

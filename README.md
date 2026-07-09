@@ -3,7 +3,7 @@
 A kanban ledger for personal-scale client outreach (email + LinkedIn), for the
 CloutKart team. Cards slide between columns when a reply lands.
 
-**Phases 1–5 built.**
+**Phases 1–6 built (v1 complete).**
 - **P1 Foundation:** multi-user board on real data, Google login + team gating,
   founder read-across, Postgres RLS.
 - **P2 Email (Gmail):** login grants `gmail.readonly`; a Gmail `watch` →
@@ -25,8 +25,12 @@ CloutKart team. Cards slide between columns when a reply lands.
   (`extension/`) that journals messages you send/receive in your own LinkedIn
   session via a per-user ingest token (`/api/linkedin`). Matches by profile URL /
   name, creates a card on no match. **Never sends, scrapes, or automates.**
-
-Supporting features are the last phase (see the project brief).
+- **P6 Supporting:** a **stats** view (reply rate by channel, median
+  time-to-reply, stage funnel), full-text **search** + a **⌘K** command palette,
+  **tags + filters**, **templates** with an anti-generic guardrail (warns when a
+  message reads too templated), and **CSV / Sales Navigator import**. (Email
+  open-tracking was cut — incompatible with the read-only send model; calendar
+  links are covered by P4's add-to-calendar.)
 
 ## Stack
 
@@ -76,6 +80,7 @@ two transaction-local GUCs (`app.user_id`, `app.role`). RLS policies in
 | `npx tsx scripts/smoke-followup.ts` | cadence bucketing + snooze/unsnooze/meeting + reply-wakes-snooze |
 | `npx tsx scripts/smoke-ai.ts` | AI parsers + per-lead curation + Groq-stub path + contact_ai/tasks (no real key needed) |
 | `npx tsx scripts/smoke-linkedin.ts` | ingest tokens + match/create/dedupe + inbound→Replied + no-automation invariant |
+| `npx tsx scripts/smoke-support.ts` | CSV import + anti-generic guardrail + analytics + search + templates + tags |
 
 ## Gmail setup (Phase 2)
 
@@ -120,12 +125,14 @@ src/lib/       db.ts (withUser), queries.ts, session.ts, auth.ts, types.ts,
                crypto.ts (token AES-GCM), email-account.ts, gmail.ts,
                followup.ts (cadence/snooze/Today — pure),
                ai.ts (Groq + pure prompts/parsers), ai-store.ts (context +
-               contact_ai/tasks), ai-enrich.ts, calendar.ts, linkedin.ts
-src/app/       (board) UI (board + Today + AI panel + capture), /signin,
-               /api/{auth,contacts,journal,gmail,gmail/webhook,ai,tasks,
-                     calendar,linkedin,linkedin/token}
+               contact_ai/tasks), ai-enrich.ts, calendar.ts, linkedin.ts,
+               analytics.ts, search.ts, templates.ts, import-csv.ts,
+               guardrail.ts (anti-generic — pure)
+src/app/       (board) UI (board + Today + stats + AI panel + palette + capture),
+               /signin, /api/{auth,contacts,journal,gmail,gmail/webhook,ai,tasks,
+                     calendar,linkedin,linkedin/token,analytics,search,templates,import}
 extension/     optional MV3 passive-capture Chrome extension (see its README)
-scripts/       apply-schema, rls-test, smoke-{queries,gmail,followup,ai,linkedin}
+scripts/       apply-schema, rls-test, smoke-{queries,gmail,followup,ai,linkedin,support}
 ```
 
 ## Verified
@@ -150,6 +157,11 @@ Build + typecheck pass. Against a real Postgres:
   advances queued, and a **no-automation invariant** asserting `lib/linkedin.ts`
   makes no HTTP call at all). The ingest route was exercised over HTTP: bad token
   → 401, valid token → logs a touch, CORS preflight ok.
+- **P6:** `smoke-support` (CSV/Sales-Nav parsing incl. header aliases + channel
+  inference, anti-generic guardrail flags clichés/placeholders and passes specific
+  copy, analytics funnel/reply-rate/median, full-text search over contacts +
+  journal, templates CRUD, tag normalize, founder-can't-tag-a-member, bulk import
+  → board). All 6 suites pass on repeated runs; new routes are auth-gated.
 
 Needs real credentials to exercise live: Google login + owner-switch, the Today /
 snooze / AI-panel click-through, the end-to-end Gmail push (OAuth client, Pub/Sub
