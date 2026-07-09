@@ -47,11 +47,22 @@ export function aiEnabled(): boolean {
   return providers().length > 0;
 }
 
-/** One provider call, with back-off retry on 429 / 5xx. Throws on other errors
- *  (or exhausted retries) so the caller can fail over to the next provider. */
-async function callProvider(p: Provider, messages: Msg[], opts: { json?: boolean; temperature?: number }): Promise<string> {
+/**
+ * One provider call. Fail-over strategy tuned for slid's bursty, latency-sensitive
+ * load: a provider that still has a fallback behind it **spills immediately on a
+ * rate limit (429)** — no point waiting on a throttled provider when another is
+ * ready — and retries at most once on a transient 5xx. The LAST provider (nowhere
+ * to spill) backs off and retries in place. Throws so the caller can fail over.
+ */
+async function callProvider(
+  p: Provider,
+  messages: Msg[],
+  opts: { json?: boolean; temperature?: number },
+  isLast: boolean,
+): Promise<string> {
   const headers: Record<string, string> = { Authorization: `Bearer ${p.key}`, "content-type": "application/json" };
   if (p.baseUrl.includes("openrouter")) headers["X-Title"] = "slid";
+  const maxAttempts = isLast ? 6 : 2;
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(`${p.baseUrl}/chat/completions`, {
       method: "POST",
@@ -70,7 +81,9 @@ async function callProvider(p: Provider, messages: Msg[], opts: { json?: boolean
       return json.choices?.[0]?.message?.content ?? "";
     }
     const body = await res.text();
-    if ((res.status === 429 || res.status >= 500) && attempt < 5) {
+    const transient = res.status === 429 || res.status >= 500;
+    const spillNow = !isLast && res.status === 429; // fail over instantly on rate limit
+    if (transient && !spillNow && attempt < maxAttempts - 1) {
       const wait = (res.status === 429 ? retryAfterMs(body) : null) ?? Math.min(8000, 500 * 2 ** attempt);
       await sleep(wait + 250);
       continue;
@@ -83,12 +96,13 @@ async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: n
   const provs = providers();
   if (!provs.length) throw new Error("No AI provider configured (set AI_API_KEY or GROQ_API_KEY)");
   let lastErr: unknown;
-  for (const p of provs) {
+  for (let i = 0; i < provs.length; i++) {
+    const isLast = i === provs.length - 1;
     try {
-      return await callProvider(p, messages, opts);
+      return await callProvider(provs[i], messages, opts, isLast);
     } catch (err) {
       lastErr = err;
-      if (provs.length > 1) console.error(`[ai] provider "${p.name}" failed, falling over:`, (err as Error).message);
+      if (!isLast) console.error(`[ai] "${provs[i].name}" → failing over:`, (err as Error).message);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error("all AI providers failed");
