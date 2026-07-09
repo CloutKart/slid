@@ -17,7 +17,7 @@ async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: n
   if (!key) throw new Error("GROQ_API_KEY is not set");
   // Read config at call time so tests can point GROQ_BASE_URL at a local stub.
   const baseUrl = process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1";
-  const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  const model = process.env.GROQ_MODEL || "llama-3.1-8b-instant";
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },

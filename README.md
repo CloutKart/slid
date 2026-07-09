@@ -96,7 +96,7 @@ list handed over separately):
 ## AI setup (Phase 4)
 
 1. Set `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default
-   `llama-3.3-70b-versatile`). Without it the app runs fine and AI is simply off.
+   `llama-3.1-8b-instant`). Without it the app runs fine and AI is simply off.
 2. Login now also requests the **`calendar.events`** scope so the "add to
    calendar" prompt can write events — existing users must **sign in again** to
    grant it (the same re-consent that enables Gmail).
