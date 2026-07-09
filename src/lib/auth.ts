@@ -1,5 +1,4 @@
 import NextAuth from "next-auth";
-import Google from "next-auth/providers/google";
 import { getOrCreateUser } from "@/lib/db";
 import { saveEmailAccount } from "@/lib/email-account";
 
@@ -25,17 +24,39 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   trustHost: true,
   session: { strategy: "jwt" },
   providers: [
-    Google({
+    {
+      id: "google",
+      name: "Google",
+      type: "oauth",
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+      checks: ["state"],
       authorization: {
+        url: "https://accounts.google.com/o/oauth2/v2/auth",
         params: {
           scope: `openid email profile ${GMAIL_SCOPE} ${CALENDAR_SCOPE}`,
           access_type: "offline", // ask for a refresh token
           prompt: "consent", // force re-consent so the refresh token is returned
+          response_type: "code",
         },
       },
-    }),
+      token: "https://oauth2.googleapis.com/token",
+      userinfo: "https://openidconnect.googleapis.com/v1/userinfo",
+      profile(profile) {
+        const p = profile as {
+          sub: string;
+          name?: string;
+          email?: string;
+          picture?: string;
+        };
+        return {
+          id: p.sub,
+          name: p.name,
+          email: p.email,
+          image: p.picture,
+        };
+      },
+    },
   ],
   callbacks: {
     async signIn({ user }) {
