@@ -1,0 +1,136 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireSession, resolveViewOwner, AuthError } from "@/lib/session";
+import {
+  addContact,
+  addEvent,
+  getBoard,
+  logReply,
+  markRead,
+  moveCard,
+  scheduleMeeting,
+  setTags,
+  snoozeCard,
+  unsnoozeCard,
+} from "@/lib/queries";
+
+const stage = z.enum(["queued", "contacted", "replied", "meeting", "won"]);
+const channel = z.enum(["email", "linkedin"]);
+
+const createSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  company: z.string().max(200).nullish(),
+  role_title: z.string().max(200).nullish(),
+  channel,
+  hook: z.string().max(1000).nullish(),
+  email: z.email().nullish().or(z.literal("")),
+});
+
+const patchSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("move"), contactId: z.uuid(), toStage: stage }),
+  z.object({
+    action: z.literal("log"),
+    contactId: z.uuid(),
+    kind: z.enum(["sent", "meeting", "note"]),
+    body: z.string().trim().min(1).max(4000),
+  }),
+  z.object({ action: z.literal("read"), contactId: z.uuid() }),
+  z.object({ action: z.literal("reply"), contactId: z.uuid(), body: z.string().trim().min(1).max(4000) }),
+  z.object({ action: z.literal("snooze"), contactId: z.uuid(), until: z.iso.datetime() }),
+  z.object({ action: z.literal("unsnooze"), contactId: z.uuid() }),
+  z.object({ action: z.literal("schedule_meeting"), contactId: z.uuid(), at: z.iso.datetime().nullable() }),
+  z.object({ action: z.literal("tags"), contactId: z.uuid(), tags: z.array(z.string().max(40)).max(20) }),
+]);
+
+function fail(err: unknown): NextResponse {
+  if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid", issues: err.issues }, { status: 400 });
+  if (err instanceof Error && err.message === "FORBIDDEN") {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
+  console.error(err);
+  return NextResponse.json({ error: "server_error" }, { status: 500 });
+}
+
+export async function GET(req: Request): Promise<NextResponse> {
+  try {
+    const session = await requireSession();
+    const owner = resolveViewOwner(session, new URL(req.url).searchParams.get("owner"));
+    const contacts = await getBoard(session, owner);
+    return NextResponse.json({ contacts, owner, canWrite: owner === session.userId });
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function POST(req: Request): Promise<NextResponse> {
+  try {
+    const session = await requireSession();
+    const input = createSchema.parse(await req.json());
+    const contact = await addContact(session, input);
+    return NextResponse.json({ contact }, { status: 201 });
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function PATCH(req: Request): Promise<NextResponse> {
+  try {
+    const session = await requireSession();
+    const input = patchSchema.parse(await req.json());
+    switch (input.action) {
+      case "move": {
+        const contact = await moveCard(session, input.contactId, input.toStage);
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "log": {
+        const event = await addEvent(session, input.contactId, input.kind, input.body);
+        return event
+          ? NextResponse.json({ event })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "read": {
+        await markRead(session, input.contactId);
+        return NextResponse.json({ ok: true });
+      }
+      case "reply": {
+        const contact = await logReply(session, input.contactId, input.body);
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "snooze": {
+        const contact = await snoozeCard(session, input.contactId, new Date(input.until));
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "unsnooze": {
+        const contact = await unsnoozeCard(session, input.contactId);
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "schedule_meeting": {
+        const contact = await scheduleMeeting(
+          session,
+          input.contactId,
+          input.at ? new Date(input.at) : null,
+        );
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "tags": {
+        const contact = await setTags(session, input.contactId, input.tags);
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+    }
+  } catch (err) {
+    return fail(err);
+  }
+}

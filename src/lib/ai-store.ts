@@ -1,0 +1,173 @@
+import { withUser } from "@/lib/db";
+import { identity, type AppSession } from "@/lib/session";
+import type { ContactAI, Draft, Intent, LeadContext, SchedulingProposal, Stage, Task, TriagePriority } from "@/lib/types";
+
+// Context assembly + persistence for the AI layer. Session-based (own-or-founder
+// reads, own-only writes via RLS). buildLeadContext gathers everything the model
+// needs to curate output for one specific lead.
+
+export async function buildLeadContext(
+  session: AppSession,
+  contactId: string,
+): Promise<LeadContext | null> {
+  return withUser(identity(session), async (client) => {
+    const cr = await client.query<{
+      owner_id: string;
+      name: string;
+      company: string | null;
+      role_title: string | null;
+      stage: Stage;
+      channel: "email" | "linkedin";
+    }>(`SELECT owner_id, name, company, role_title, stage, channel FROM contact WHERE id = $1`, [contactId]);
+    const contact = cr.rows[0];
+    if (!contact) return null;
+
+    const ev = await client.query<{ kind: string; body: string | null; occurred_at: string }>(
+      `SELECT kind, body, occurred_at FROM journal_event WHERE contact_id = $1 ORDER BY occurred_at ASC LIMIT 60`,
+      [contactId],
+    );
+    const latestReply = [...ev.rows].reverse().find((e) => e.kind === "reply")?.body ?? null;
+
+    // The contact owner's recent sends elsewhere = their voice (mirror it).
+    const past = await client.query<{ body: string }>(
+      `SELECT body FROM journal_event
+       WHERE owner_id = $1 AND kind = 'sent' AND contact_id <> $2 AND body IS NOT NULL
+       ORDER BY occurred_at DESC LIMIT 5`,
+      [contact.owner_id, contactId],
+    );
+
+    return {
+      name: contact.name,
+      company: contact.company,
+      role_title: contact.role_title,
+      stage: contact.stage,
+      channel: contact.channel,
+      currentDate: new Date().toISOString().slice(0, 10),
+      thread: ev.rows.map((e) => ({ kind: e.kind, body: e.body, occurred_at: e.occurred_at })),
+      latestReply,
+      pastGoodReplies: past.rows.map((r) => r.body),
+    };
+  });
+}
+
+/** True only if the caller owns this contact (AI writes are own-board only). */
+export async function ownsContact(session: AppSession, contactId: string): Promise<boolean> {
+  return withUser(identity(session), async (client) => {
+    const r = await client.query(`SELECT 1 FROM contact WHERE id = $1 AND owner_id = $2`, [
+      contactId,
+      session.userId,
+    ]);
+    return (r.rowCount ?? 0) > 0;
+  });
+}
+
+/** Replace the card's stage-aware digest (RLS own-only). */
+export async function setDigest(session: AppSession, contactId: string, digest: string): Promise<void> {
+  await withUser(identity(session), async (client) => {
+    await client.query(`UPDATE contact SET digest = $2 WHERE id = $1`, [contactId, digest]);
+  });
+}
+
+export async function getContactAI(session: AppSession, contactId: string): Promise<ContactAI | null> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<{
+      contact_id: string;
+      intent: Intent | null;
+      suggested_stage: Stage | null;
+      drafts: Draft[];
+      brief: string | null;
+      proposed_meeting: SchedulingProposal;
+      triage: TriagePriority | null;
+      updated_at: string;
+    }>(
+      `SELECT contact_id, intent, suggested_stage, drafts, brief, proposed_meeting, triage, updated_at
+       FROM contact_ai WHERE contact_id = $1`,
+      [contactId],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return { ...row, drafts: row.drafts ?? [] };
+  });
+}
+
+export type ContactAIPatch = {
+  intent?: Intent;
+  suggestedStage?: Stage | null;
+  drafts?: Draft[];
+  brief?: string;
+  proposedMeeting?: SchedulingProposal;
+  triage?: TriagePriority;
+};
+
+/** Upsert AI state for a contact. Only provided fields change (COALESCE keeps
+ *  the rest); pass a field to set it. Writes are own-only via RLS. */
+export async function upsertContactAI(session: AppSession, contactId: string, p: ContactAIPatch): Promise<void> {
+  await withUser(identity(session), async (client) => {
+    await client.query(
+      `INSERT INTO contact_ai (contact_id, owner_id, intent, suggested_stage, drafts, brief, proposed_meeting, triage, updated_at)
+       VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '[]'::jsonb), $6, $7::jsonb, $8, now())
+       ON CONFLICT (contact_id) DO UPDATE SET
+         intent           = COALESCE(EXCLUDED.intent, contact_ai.intent),
+         suggested_stage  = COALESCE(EXCLUDED.suggested_stage, contact_ai.suggested_stage),
+         drafts           = CASE WHEN $5 IS NULL THEN contact_ai.drafts ELSE EXCLUDED.drafts END,
+         brief            = COALESCE(EXCLUDED.brief, contact_ai.brief),
+         proposed_meeting = CASE WHEN $7 IS NULL THEN contact_ai.proposed_meeting ELSE EXCLUDED.proposed_meeting END,
+         triage           = COALESCE(EXCLUDED.triage, contact_ai.triage),
+         updated_at       = now()`,
+      [
+        contactId,
+        session.userId,
+        p.intent ?? null,
+        p.suggestedStage ?? null,
+        p.drafts ? JSON.stringify(p.drafts) : null,
+        p.brief ?? null,
+        p.proposedMeeting ? JSON.stringify(p.proposedMeeting) : null,
+        p.triage ?? null,
+      ],
+    );
+  });
+}
+
+export async function listTasks(session: AppSession, contactId: string): Promise<Task[]> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<Task>(
+      `SELECT id, contact_id, owner_id, body, done, source, created_at
+       FROM task WHERE contact_id = $1 ORDER BY done ASC, created_at ASC`,
+      [contactId],
+    );
+    return res.rows;
+  });
+}
+
+export async function addTask(
+  session: AppSession,
+  contactId: string,
+  body: string,
+  source: "manual" | "ai" = "manual",
+): Promise<Task | null> {
+  return withUser(identity(session), async (client) => {
+    // Ownership gate: a writeable UPDATE first so a non-owner can't attach tasks.
+    const owned = await client.query(`SELECT 1 FROM contact WHERE id = $1 AND owner_id = $2`, [
+      contactId,
+      session.userId,
+    ]);
+    if (owned.rowCount === 0) return null;
+    const res = await client.query<Task>(
+      `INSERT INTO task (contact_id, owner_id, body, source) VALUES ($1, $2, $3, $4)
+       RETURNING id, contact_id, owner_id, body, done, source, created_at`,
+      [contactId, session.userId, body, source],
+    );
+    return res.rows[0];
+  });
+}
+
+export async function setTaskDone(session: AppSession, taskId: string, done: boolean): Promise<Task | null> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<Task>(
+      `UPDATE task SET done = $2 WHERE id = $1
+       RETURNING id, contact_id, owner_id, body, done, source, created_at`,
+      [taskId, done],
+    );
+    return res.rows[0] ?? null;
+  });
+}

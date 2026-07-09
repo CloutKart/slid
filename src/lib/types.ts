@@ -1,0 +1,125 @@
+// Shared, dependency-free types + constants. Safe to import from client
+// components (no server-only code, no `pg`). Server query functions live in
+// lib/queries.ts and import these.
+
+export type Stage = "queued" | "contacted" | "replied" | "meeting" | "won";
+export type Channel = "email" | "linkedin";
+export type EventKind = "sent" | "view" | "reply" | "note" | "meeting" | "moved";
+
+export const STAGES: Stage[] = ["queued", "contacted", "replied", "meeting", "won"];
+
+export type Contact = {
+  id: string;
+  owner_id: string;
+  name: string;
+  company: string | null;
+  role_title: string | null;
+  channel: Channel;
+  stage: Stage;
+  digest: string | null;
+  unread: boolean;
+  last_activity_at: string;
+  email: string | null;
+  gmail_thread_id: string | null;
+  linkedin_url: string | null;
+  snooze_until: string | null;
+  next_meeting_at: string | null;
+  tags: string[];
+  // Joined from contact_ai for the board/Today (optional — absent on some queries).
+  triage?: TriagePriority | null;
+  has_draft?: boolean;
+};
+
+export type JournalEvent = {
+  id: string;
+  contact_id: string;
+  owner_id: string;
+  kind: EventKind;
+  body: string | null;
+  occurred_at: string;
+};
+
+export type TeamMember = { id: string; name: string | null; email: string; role: string };
+
+export type NewContact = {
+  name: string;
+  company?: string | null;
+  role_title?: string | null;
+  channel: Channel;
+  hook?: string | null;
+  email?: string | null;
+  linkedin_url?: string | null;
+};
+
+// ---- Phase 4 (AI inbound) ----
+
+export type Intent = "interested" | "question" | "objection" | "not_now" | "auto_reply";
+export type DraftTone = "warm" | "concise" | "detailed";
+export type Draft = { tone: DraftTone; text: string };
+export type TriagePriority = "needs_reply" | "quick_ack" | "ignore";
+
+/** A parsed scheduling commitment the user confirms before it's written to the
+ *  calendar. `datetime` is null when the phrase is too vague to resolve. */
+export type SchedulingProposal = {
+  title: string;
+  phrase: string;
+  datetime: string | null;
+  ambiguous: boolean;
+} | null;
+
+export type Task = {
+  id: string;
+  contact_id: string;
+  owner_id: string;
+  body: string;
+  done: boolean;
+  source: "manual" | "ai";
+  created_at: string;
+};
+
+export type ContactAI = {
+  contact_id: string;
+  intent: Intent | null;
+  suggested_stage: Stage | null;
+  drafts: Draft[];
+  brief: string | null;
+  proposed_meeting: SchedulingProposal;
+  triage: TriagePriority | null;
+  updated_at: string | null;
+};
+
+// ---- Phase 6 (Supporting) ----
+
+export type Template = { id: string; name: string; body: string; created_at: string };
+
+export type ChannelStat = {
+  channel: Channel;
+  total: number;
+  reached: number;
+  replied: number;
+  replyRate: number; // replied / reached, 0..1
+};
+
+export type Analytics = {
+  totalContacts: number;
+  stageCounts: Record<Stage, number>;
+  byChannel: ChannelStat[];
+  medianTimeToReplyHours: number | null;
+};
+
+export type SearchHit = Contact & { snippet: string | null };
+
+export type TemplateWarning = { tooTemplated: boolean; reasons: string[] };
+
+/** Everything the model is given to curate output for one specific lead. */
+export type LeadContext = {
+  name: string;
+  company: string | null;
+  role_title: string | null;
+  stage: Stage;
+  channel: Channel;
+  currentDate: string;
+  thread: { kind: string; body: string | null; occurred_at: string }[];
+  latestReply: string | null;
+  pastGoodReplies: string[];
+};

@@ -1,0 +1,49 @@
+import { redirect } from "next/navigation";
+import { auth, signIn } from "@/lib/auth";
+
+export default async function SignInPage() {
+  const session = await auth();
+  if (session?.user?.id) redirect("/");
+
+  return (
+    <main
+      style={{
+        minHeight: "100dvh",
+        display: "grid",
+        placeItems: "center",
+        padding: "24px",
+      }}
+    >
+      <div
+        style={{
+          width: "min(360px, 100%)",
+          border: "1px solid var(--border)",
+          borderRadius: "var(--radius)",
+          padding: "28px",
+          background: "var(--panel)",
+        }}
+      >
+        <p className="eyebrow" style={{ marginBottom: 8 }}>
+          cloutkart outreach
+        </p>
+        <h1 style={{ fontSize: 28, margin: "0 0 4px", letterSpacing: "-0.02em" }}>slid</h1>
+        <p style={{ color: "var(--fg-dim)", margin: "0 0 24px" }}>
+          A kanban ledger for outreach. Cards slide when a reply lands.
+        </p>
+        <form
+          action={async () => {
+            "use server";
+            await signIn("google", { redirectTo: "/" });
+          }}
+        >
+          <button type="submit" className="btn btn--primary" style={{ width: "100%" }}>
+            Continue with Google
+          </button>
+        </form>
+        <p style={{ color: "var(--fg-faint)", fontSize: 11, marginTop: 16 }}>
+          Team access only. Restricted to the CloutKart domain.
+        </p>
+      </div>
+    </main>
+  );
+}

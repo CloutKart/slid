@@ -1,0 +1,368 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { Contact, ContactAI, Draft, DraftTone, Stage, Task } from "@/lib/types";
+import styles from "./board.module.css";
+
+const STAGE_LABEL: Record<Stage, string> = {
+  queued: "Queued",
+  contacted: "Reached out",
+  replied: "Replied",
+  meeting: "In talks",
+  won: "Closed",
+};
+
+async function post(body: Record<string, unknown>) {
+  const res = await fetch("/api/ai", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.ok ? res.json() : null;
+}
+
+export default function AIPanel({
+  contact,
+  canWrite,
+  onAcceptStage,
+  onContactUpdate,
+}: {
+  contact: Contact;
+  canWrite: boolean;
+  onAcceptStage: (stage: Stage) => void;
+  onContactUpdate: (c: Contact) => void;
+}) {
+  const [ai, setAi] = useState<ContactAI | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [enabled, setEnabled] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [tone, setTone] = useState<DraftTone | null>(null);
+  const [draftText, setDraftText] = useState("");
+  const [newTask, setNewTask] = useState("");
+  const [notes, setNotes] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [dismissMove, setDismissMove] = useState(false);
+  const [meetingTime, setMeetingTime] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/ai?contactId=${contact.id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d) return;
+        setAi(d.ai);
+        setTasks(d.tasks ?? []);
+        setEnabled(!!d.aiEnabled);
+        const first: Draft | undefined = d.ai?.drafts?.[0];
+        if (first) {
+          setTone(first.tone);
+          setDraftText(first.text);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [contact.id]);
+
+  async function run(action: string) {
+    setBusy(action);
+    try {
+      const d = await post({ action, contactId: contact.id });
+      if (!d) return;
+      if (action === "draft" && d.drafts) {
+        setAi((a) => ({ ...(a ?? emptyAI(contact.id)), drafts: d.drafts }));
+        if (d.drafts[0]) {
+          setTone(d.drafts[0].tone);
+          setDraftText(d.drafts[0].text);
+        }
+      } else if (action === "classify" && d.classify) {
+        setAi((a) => ({ ...(a ?? emptyAI(contact.id)), intent: d.classify.intent, suggested_stage: d.classify.suggestedStage }));
+        setDismissMove(false);
+      } else if (action === "extract") {
+        // tasks were created server-side; re-fetch
+        const r = await fetch(`/api/ai?contactId=${contact.id}`).then((x) => x.json());
+        setTasks(r.tasks ?? []);
+        setAi(r.ai);
+      } else if (action === "brief" && d.brief) {
+        setAi((a) => ({ ...(a ?? emptyAI(contact.id)), brief: d.brief }));
+      } else if (action === "digest" && d.digest) {
+        onContactUpdate({ ...contact, digest: d.digest });
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleTask(t: Task) {
+    setTasks((ts) => ts.map((x) => (x.id === t.id ? { ...x, done: !x.done } : x)));
+    await fetch("/api/tasks", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ taskId: t.id, done: !t.done }),
+    });
+  }
+
+  async function addManualTask() {
+    if (!newTask.trim()) return;
+    const res = await fetch("/api/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ contactId: contact.id, body: newTask.trim() }),
+    });
+    if (res.ok) {
+      const { task } = await res.json();
+      setTasks((ts) => [...ts, task]);
+      setNewTask("");
+    }
+  }
+
+  async function addToCalendar(startISO: string) {
+    setBusy("calendar");
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          contactId: contact.id,
+          title: ai?.proposed_meeting?.title || `Call with ${contact.name}`,
+          startISO,
+          attendeeEmail: contact.email,
+          description: `slid — thread with ${contact.name}`,
+        }),
+      });
+      if (res.ok) {
+        const { contact: updated } = await res.json();
+        if (updated) onContactUpdate(updated);
+        setAi((a) => (a ? { ...a, proposed_meeting: null } : a));
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function structureNotes() {
+    if (!notes.trim()) return;
+    setBusy("notes");
+    try {
+      const d = await post({ action: "notes", contactId: contact.id, notes });
+      if (d) {
+        setNotes("");
+        const r = await fetch(`/api/ai?contactId=${contact.id}`).then((x) => x.json());
+        setTasks(r.tasks ?? []);
+        setAi(r.ai);
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const showSuggestedMove =
+    !dismissMove && ai?.suggested_stage && ai.suggested_stage !== contact.stage;
+  const proposal = ai?.proposed_meeting;
+
+  return (
+    <div className={styles.ai}>
+      <p className="eyebrow" style={{ marginBottom: 8 }}>
+        ai · inbound{ai?.intent ? ` · ${ai.intent.replace("_", " ")}` : ""}
+      </p>
+
+      {!enabled && (
+        <div className={styles.aiNote}>AI is off — set GROQ_API_KEY to generate live. Showing stored suggestions.</div>
+      )}
+
+      {showSuggestedMove && (
+        <div className={styles.aiSuggest}>
+          <span>
+            suggests → <strong>{STAGE_LABEL[ai!.suggested_stage!]}</strong>
+          </span>
+          {canWrite && (
+            <button
+              className="btn btn--primary"
+              onClick={() => {
+                onAcceptStage(ai!.suggested_stage!);
+                setDismissMove(true);
+              }}
+            >
+              accept
+            </button>
+          )}
+          <button className="btn" onClick={() => setDismissMove(true)}>
+            dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Pre-meeting brief */}
+      {(ai?.brief || contact.next_meeting_at) && (
+        <div className={styles.aiBlock}>
+          <p className="eyebrow" style={{ marginBottom: 4 }}>
+            brief
+          </p>
+          {ai?.brief ? (
+            <div>{ai.brief}</div>
+          ) : (
+            canWrite &&
+            enabled && (
+              <button className="btn" disabled={busy === "brief"} onClick={() => run("brief")}>
+                {busy === "brief" ? "…" : "generate brief"}
+              </button>
+            )
+          )}
+        </div>
+      )}
+
+      {/* Draft replies */}
+      {ai?.drafts && ai.drafts.length > 0 && (
+        <div className={styles.aiBlock}>
+          <p className="eyebrow" style={{ marginBottom: 4 }}>
+            draft reply — edit &amp; send from your email
+          </p>
+          <div className={styles.toneTabs}>
+            {ai.drafts.map((d) => (
+              <button
+                key={d.tone}
+                className={tone === d.tone ? styles.toneActive : styles.toneTab}
+                onClick={() => {
+                  setTone(d.tone);
+                  setDraftText(d.text);
+                }}
+              >
+                {d.tone}
+              </button>
+            ))}
+          </div>
+          <textarea className="input" rows={5} value={draftText} onChange={(e) => setDraftText(e.target.value)} />
+          <div className={styles.actionRow} style={{ marginTop: 6 }}>
+            <button
+              className="btn"
+              onClick={() => {
+                navigator.clipboard?.writeText(draftText);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1200);
+              }}
+            >
+              {copied ? "copied ✓" : "copy"}
+            </button>
+            {canWrite && enabled && (
+              <button className="btn" disabled={busy === "draft"} onClick={() => run("draft")}>
+                {busy === "draft" ? "…" : "regenerate"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Scheduling proposal → add to calendar */}
+      {proposal && (
+        <div className={styles.aiBlock}>
+          <p className="eyebrow" style={{ marginBottom: 4 }}>
+            scheduling · {proposal.phrase}
+          </p>
+          <div>{proposal.title}</div>
+          {proposal.datetime && !proposal.ambiguous ? (
+            <div className={styles.actionRow} style={{ marginTop: 6 }}>
+              <span className={styles.cardMeta}>{new Date(proposal.datetime).toLocaleString()}</span>
+              {canWrite && (
+                <button className="btn btn--primary" disabled={busy === "calendar"} onClick={() => addToCalendar(proposal.datetime!)}>
+                  {busy === "calendar" ? "…" : "add to calendar"}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className={styles.actionRow} style={{ marginTop: 6 }}>
+              <span className={styles.cardMeta}>ambiguous — pick a time</span>
+              <input className="input" type="datetime-local" style={{ flex: 1, minWidth: 0 }} value={meetingTime} onChange={(e) => setMeetingTime(e.target.value)} />
+              {canWrite && (
+                <button className="btn btn--primary" disabled={!meetingTime || busy === "calendar"} onClick={() => addToCalendar(new Date(meetingTime).toISOString())}>
+                  add
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tasks / commitments */}
+      <div className={styles.aiBlock}>
+        <p className="eyebrow" style={{ marginBottom: 4 }}>
+          tasks
+        </p>
+        {tasks.length === 0 && <div className={styles.cardMeta}>No open commitments.</div>}
+        {tasks.map((t) => (
+          <label key={t.id} className={styles.taskRow}>
+            <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggleTask(t)} />
+            <span style={{ textDecoration: t.done ? "line-through" : "none", opacity: t.done ? 0.5 : 1 }}>
+              {t.body}
+            </span>
+            {t.source === "ai" && <span className={styles.aiTag}>ai</span>}
+          </label>
+        ))}
+        {canWrite && (
+          <div className={styles.actionRow} style={{ marginTop: 6 }}>
+            <input
+              className="input"
+              placeholder="Add a task…"
+              value={newTask}
+              onChange={(e) => setNewTask(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && addManualTask()}
+            />
+            <button className="btn" onClick={addManualTask}>
+              add
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Meeting notes → journal */}
+      {canWrite && enabled && (
+        <div className={styles.aiBlock}>
+          <p className="eyebrow" style={{ marginBottom: 4 }}>
+            paste call notes → journal
+          </p>
+          <textarea
+            className="input"
+            rows={3}
+            placeholder="Rough notes from the call…"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+          />
+          <button className="btn" style={{ marginTop: 6 }} disabled={!notes.trim() || busy === "notes"} onClick={structureNotes}>
+            {busy === "notes" ? "structuring…" : "structure notes"}
+          </button>
+        </div>
+      )}
+
+      {/* Generate controls */}
+      {canWrite && enabled && (
+        <div className={styles.actionRow} style={{ marginTop: 8 }}>
+          <button className="btn" disabled={!!busy} onClick={() => run("classify")}>
+            classify
+          </button>
+          <button className="btn" disabled={!!busy} onClick={() => run("draft")}>
+            draft
+          </button>
+          <button className="btn" disabled={!!busy} onClick={() => run("extract")}>
+            extract
+          </button>
+          <button className="btn" disabled={!!busy} onClick={() => run("digest")}>
+            digest
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function emptyAI(contactId: string): ContactAI {
+  return {
+    contact_id: contactId,
+    intent: null,
+    suggested_stage: null,
+    drafts: [],
+    brief: null,
+    proposed_meeting: null,
+    triage: null,
+    updated_at: null,
+  };
+}

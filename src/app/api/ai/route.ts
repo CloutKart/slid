@@ -1,0 +1,114 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireSession, AuthError } from "@/lib/session";
+import {
+  aiEnabled,
+  classifyReply,
+  draftReplies,
+  extractCommitments,
+  generateBrief,
+  generateDigest,
+  structureMeetingNotes,
+  triageReply,
+} from "@/lib/ai";
+import {
+  addTask,
+  buildLeadContext,
+  getContactAI,
+  listTasks,
+  ownsContact,
+  setDigest,
+  upsertContactAI,
+} from "@/lib/ai-store";
+import { addEvent } from "@/lib/queries";
+
+// GET  /api/ai?contactId=  -> { ai, tasks }         (read; own-or-founder)
+// POST /api/ai             -> run an AI action       (mutate; own-board only)
+//
+// Every action produces a SUGGESTION persisted for the drawer to show; nothing
+// here changes a stage or writes a calendar event — the human confirms those.
+
+function fail(err: unknown): NextResponse {
+  if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid" }, { status: 400 });
+  console.error("ai route error:", err);
+  return NextResponse.json({ error: "server_error" }, { status: 500 });
+}
+
+export async function GET(req: Request): Promise<NextResponse> {
+  try {
+    const session = await requireSession();
+    const contactId = z.uuid().parse(new URL(req.url).searchParams.get("contactId"));
+    const [ai, tasks] = await Promise.all([getContactAI(session, contactId), listTasks(session, contactId)]);
+    return NextResponse.json({ ai, tasks, aiEnabled: aiEnabled() });
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+const postSchema = z.object({
+  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes"]),
+  contactId: z.uuid(),
+  notes: z.string().max(8000).optional(),
+});
+
+export async function POST(req: Request): Promise<NextResponse> {
+  try {
+    const session = await requireSession();
+    const input = postSchema.parse(await req.json());
+
+    if (!(await ownsContact(session, input.contactId))) {
+      return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    }
+    if (!aiEnabled()) {
+      return NextResponse.json({ error: "ai_disabled" }, { status: 503 });
+    }
+    const ctx = await buildLeadContext(session, input.contactId);
+    if (!ctx) return NextResponse.json({ error: "not_found" }, { status: 404 });
+
+    switch (input.action) {
+      case "classify": {
+        const r = await classifyReply(ctx);
+        if (r) await upsertContactAI(session, input.contactId, { intent: r.intent, suggestedStage: r.suggestedStage });
+        return NextResponse.json({ classify: r });
+      }
+      case "draft": {
+        const drafts = await draftReplies(ctx);
+        await upsertContactAI(session, input.contactId, { drafts });
+        return NextResponse.json({ drafts });
+      }
+      case "extract": {
+        const { tasks, scheduling } = await extractCommitments(ctx);
+        for (const t of tasks) await addTask(session, input.contactId, t, "ai");
+        await upsertContactAI(session, input.contactId, { proposedMeeting: scheduling });
+        return NextResponse.json({ tasks, scheduling });
+      }
+      case "digest": {
+        const digest = await generateDigest(ctx);
+        if (digest) await setDigest(session, input.contactId, digest);
+        return NextResponse.json({ digest });
+      }
+      case "brief": {
+        const brief = await generateBrief(ctx);
+        if (brief) await upsertContactAI(session, input.contactId, { brief });
+        return NextResponse.json({ brief });
+      }
+      case "triage": {
+        const triage = await triageReply(ctx);
+        if (triage) await upsertContactAI(session, input.contactId, { triage });
+        return NextResponse.json({ triage });
+      }
+      case "notes": {
+        if (!input.notes?.trim()) return NextResponse.json({ error: "invalid" }, { status: 400 });
+        const r = await structureMeetingNotes(ctx, input.notes.trim());
+        if (!r) return NextResponse.json({ error: "parse_failed" }, { status: 502 });
+        await addEvent(session, input.contactId, "note", r.summary);
+        for (const t of r.tasks) await addTask(session, input.contactId, t, "ai");
+        if (r.scheduling) await upsertContactAI(session, input.contactId, { proposedMeeting: r.scheduling });
+        return NextResponse.json(r);
+      }
+    }
+  } catch (err) {
+    return fail(err);
+  }
+}

@@ -1,0 +1,275 @@
+import { z } from "zod";
+import { STAGES, type Draft, type Intent, type LeadContext, type SchedulingProposal, type Stage, type TriagePriority } from "@/lib/types";
+
+// Groq inference over the OpenAI-compatible chat API. Hand-rolled with fetch to
+// keep deps small. INBOUND ONLY: this layer reads, classifies, drafts, and
+// extracts — it never sends anything. Every output is a suggestion a human
+// confirms. All output must be grounded in the provided thread (no invention).
+
+export function aiEnabled(): boolean {
+  return !!process.env.GROQ_API_KEY;
+}
+
+type Msg = { role: "system" | "user"; content: string };
+
+async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: number } = {}): Promise<string> {
+  const key = process.env.GROQ_API_KEY;
+  if (!key) throw new Error("GROQ_API_KEY is not set");
+  // Read config at call time so tests can point GROQ_BASE_URL at a local stub.
+  const baseUrl = process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1";
+  const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: opts.temperature ?? 0.3,
+      ...(opts.json ? { response_format: { type: "json_object" } } : {}),
+    }),
+  });
+  if (!res.ok) throw new Error(`groq ${res.status}: ${await res.text()}`);
+  const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  return json.choices?.[0]?.message?.content ?? "";
+}
+
+/** Parse a model response as JSON, tolerating ```json fences and stray prose. */
+export function parseJson(content: string): unknown {
+  const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const body = (fenced ? fenced[1] : content).trim();
+  const start = body.search(/[[{]/);
+  try {
+    return JSON.parse(start >= 0 ? body.slice(start) : body);
+  } catch {
+    return null;
+  }
+}
+
+// ---- Context formatting (pure) -------------------------------------------
+
+export function threadText(ctx: LeadContext): string {
+  const lines = ctx.thread
+    .slice()
+    .reverse()
+    .map((e) => `- [${e.kind}] ${e.body ?? ""}`.trim());
+  return lines.join("\n") || "(no logged events yet)";
+}
+
+function leadHeader(ctx: LeadContext): string {
+  const who = [ctx.name, ctx.role_title, ctx.company].filter(Boolean).join(" · ");
+  return `Lead: ${who}\nChannel: ${ctx.channel}\nCurrent stage: ${ctx.stage}\nToday: ${ctx.currentDate}`;
+}
+
+const GROUNDING =
+  "Stay strictly grounded in the thread below. Never invent facts, numbers, names, or commitments that are not present. If something is unknown, leave it out.";
+
+// ---- Prompt builders (pure, exported for tests) ---------------------------
+
+export function buildClassifyPrompt(ctx: LeadContext): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You classify the intent of an inbound reply in a sales-outreach thread and suggest (never apply) a pipeline stage. " +
+        `Reply as JSON: {"intent": one of ["interested","question","objection","not_now","auto_reply"], "suggested_stage": one of [${STAGES.map((s) => `"${s}"`).join(",")}] or null, "reason": short string}. ` +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content: `${leadHeader(ctx)}\n\nTheir latest reply:\n${ctx.latestReply ?? "(none)"}\n\nThread:\n${threadText(ctx)}`,
+    },
+  ];
+}
+
+export function buildDraftPrompt(ctx: LeadContext): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You draft reply options for the human to edit and send (you never send). Each draft must be personalized to THIS lead and directly address any concrete question they asked. Match the sender's voice from their past replies when provided. " +
+        'Reply as JSON: {"drafts": [{"tone": one of ["warm","concise","detailed"], "text": string}]}. Provide 2-3 drafts. ' +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content:
+        `${leadHeader(ctx)}\n\nTheir latest reply (answer what they actually asked):\n${ctx.latestReply ?? "(none)"}\n\n` +
+        `Thread + notes:\n${threadText(ctx)}\n\n` +
+        `The user's past replies that landed well (mirror this voice):\n${ctx.pastGoodReplies.map((r) => `- ${r}`).join("\n") || "(none provided)"}`,
+    },
+  ];
+}
+
+export function buildExtractPrompt(ctx: LeadContext): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You extract concrete commitments from the lead's latest reply. Two kinds: action items the user owes, and a scheduling intent if the lead proposed/agreed to meet. Resolve relative dates against 'Today'; if a time is proposed but ambiguous, set ambiguous=true and datetime=null. " +
+        'Reply as JSON: {"tasks": [string], "scheduling": {"title": string, "phrase": string, "datetime": ISO-8601 string or null, "ambiguous": boolean} or null}. ' +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content: `${leadHeader(ctx)}\n\nTheir latest reply:\n${ctx.latestReply ?? "(none)"}\n\nThread:\n${threadText(ctx)}`,
+    },
+  ];
+}
+
+export function buildDigestPrompt(ctx: LeadContext): Msg[] {
+  const scheme: Record<Stage, string> = {
+    queued: "why we're reaching out — the angle/hook",
+    contacted: "what was sent · what's pending",
+    replied: "what they said · the ask (summarize, don't quote)",
+    meeting: "where it stands · next step",
+    won: "the outcome",
+  };
+  return [
+    {
+      role: "system",
+      content:
+        `You write a one-line card digest for a '${ctx.stage}' lead. For this stage, convey: ${scheme[ctx.stage]}. One line, max ~14 words, no fabrication. ` +
+        'Reply as JSON: {"digest": string}. ' +
+        GROUNDING,
+    },
+    { role: "user", content: `${leadHeader(ctx)}\n\nThread:\n${threadText(ctx)}` },
+  ];
+}
+
+export function buildBriefPrompt(ctx: LeadContext): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You write a pre-meeting brief (2-4 short sentences) from the thread: who they are, what they asked, current state, and any open commitments. Drawn only from the thread. " +
+        'Reply as JSON: {"brief": string}. ' +
+        GROUNDING,
+    },
+    { role: "user", content: `${leadHeader(ctx)}\n\nThread:\n${threadText(ctx)}` },
+  ];
+}
+
+export function buildTriagePrompt(ctx: LeadContext): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You triage an inbound reply by the effort it needs. " +
+        'Reply as JSON: {"priority": one of ["needs_reply","quick_ack","ignore"]}. ' +
+        "needs_reply = a substantive human response; quick_ack = a short acknowledgement; ignore = auto-reply/out-of-office. " +
+        GROUNDING,
+    },
+    { role: "user", content: `${leadHeader(ctx)}\n\nTheir latest reply:\n${ctx.latestReply ?? "(none)"}` },
+  ];
+}
+
+export function buildMeetingNotesPrompt(ctx: LeadContext, notes: string): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You turn rough call notes into a clean journal summary and extract follow-ups. Resolve relative dates against 'Today'. " +
+        'Reply as JSON: {"summary": string, "tasks": [string], "scheduling": {"title": string, "phrase": string, "datetime": ISO-8601 or null, "ambiguous": boolean} or null}. ' +
+        "Only use what's in the notes; do not invent.",
+    },
+    { role: "user", content: `${leadHeader(ctx)}\n\nRough notes:\n${notes}` },
+  ];
+}
+
+// ---- Parsers (pure, exported for tests) -----------------------------------
+
+const stageEnum = z.enum(STAGES as [Stage, ...Stage[]]);
+
+const classifySchema = z.object({
+  intent: z.enum(["interested", "question", "objection", "not_now", "auto_reply"]),
+  suggested_stage: stageEnum.nullable().optional(),
+  reason: z.string().optional(),
+});
+export function parseClassify(content: string): { intent: Intent; suggestedStage: Stage | null; reason: string } | null {
+  const p = classifySchema.safeParse(parseJson(content));
+  if (!p.success) return null;
+  return { intent: p.data.intent, suggestedStage: p.data.suggested_stage ?? null, reason: p.data.reason ?? "" };
+}
+
+const draftsSchema = z.object({
+  drafts: z.array(z.object({ tone: z.enum(["warm", "concise", "detailed"]), text: z.string().min(1) })).min(1),
+});
+export function parseDrafts(content: string): Draft[] {
+  const p = draftsSchema.safeParse(parseJson(content));
+  return p.success ? p.data.drafts : [];
+}
+
+const schedulingSchema = z
+  .object({
+    title: z.string(),
+    phrase: z.string(),
+    datetime: z.string().nullable().optional(),
+    ambiguous: z.boolean().optional(),
+  })
+  .nullable();
+const extractSchema = z.object({ tasks: z.array(z.string()).default([]), scheduling: schedulingSchema.optional() });
+export function parseExtract(content: string): { tasks: string[]; scheduling: SchedulingProposal } {
+  const p = extractSchema.safeParse(parseJson(content));
+  if (!p.success) return { tasks: [], scheduling: null };
+  const s = p.data.scheduling;
+  return {
+    tasks: p.data.tasks.filter((t) => t.trim()),
+    scheduling: s
+      ? { title: s.title, phrase: s.phrase, datetime: s.datetime ?? null, ambiguous: s.ambiguous ?? !s.datetime }
+      : null,
+  };
+}
+
+function parseField(content: string, key: string): string | null {
+  const obj = parseJson(content);
+  if (obj && typeof obj === "object" && typeof (obj as Record<string, unknown>)[key] === "string") {
+    return ((obj as Record<string, unknown>)[key] as string).trim();
+  }
+  return null;
+}
+
+const triageSchema = z.object({ priority: z.enum(["needs_reply", "quick_ack", "ignore"]) });
+export function parseTriage(content: string): TriagePriority | null {
+  const p = triageSchema.safeParse(parseJson(content));
+  return p.success ? p.data.priority : null;
+}
+
+const notesSchema = z.object({
+  summary: z.string(),
+  tasks: z.array(z.string()).default([]),
+  scheduling: schedulingSchema.optional(),
+});
+export function parseMeetingNotes(content: string): { summary: string; tasks: string[]; scheduling: SchedulingProposal } | null {
+  const p = notesSchema.safeParse(parseJson(content));
+  if (!p.success) return null;
+  const s = p.data.scheduling;
+  return {
+    summary: p.data.summary,
+    tasks: p.data.tasks.filter((t) => t.trim()),
+    scheduling: s ? { title: s.title, phrase: s.phrase, datetime: s.datetime ?? null, ambiguous: s.ambiguous ?? !s.datetime } : null,
+  };
+}
+
+// ---- High-level calls -----------------------------------------------------
+
+export async function classifyReply(ctx: LeadContext) {
+  return parseClassify(await groqChat(buildClassifyPrompt(ctx), { json: true }));
+}
+export async function draftReplies(ctx: LeadContext): Promise<Draft[]> {
+  return parseDrafts(await groqChat(buildDraftPrompt(ctx), { json: true, temperature: 0.6 }));
+}
+export async function extractCommitments(ctx: LeadContext) {
+  return parseExtract(await groqChat(buildExtractPrompt(ctx), { json: true }));
+}
+export async function generateDigest(ctx: LeadContext): Promise<string | null> {
+  return parseField(await groqChat(buildDigestPrompt(ctx), { json: true }), "digest");
+}
+export async function generateBrief(ctx: LeadContext): Promise<string | null> {
+  return parseField(await groqChat(buildBriefPrompt(ctx), { json: true }), "brief");
+}
+export async function triageReply(ctx: LeadContext): Promise<TriagePriority | null> {
+  return parseTriage(await groqChat(buildTriagePrompt(ctx), { json: true }));
+}
+export async function structureMeetingNotes(ctx: LeadContext, notes: string) {
+  return parseMeetingNotes(await groqChat(buildMeetingNotesPrompt(ctx, notes), { json: true }));
+}

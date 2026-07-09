@@ -1,0 +1,159 @@
+import { pool, withUser, type Identity } from "@/lib/db";
+import { decryptToken, encryptToken } from "@/lib/crypto";
+
+// Email-account + inbound-reply data layer. Deliberately takes a plain Identity
+// (not AppSession) so lib/auth.ts can call saveEmailAccount() without importing
+// lib/session (which imports auth → cycle). The webhook has no user session; it
+// resolves an owner via ownerForMailbox() and then acts as that owner.
+
+export type EmailAccount = {
+  email: string;
+  accessToken: string;
+  refreshToken: string;
+  historyId: string | null;
+  watchExpiration: string | null;
+};
+
+/** Upsert the caller's connected mailbox. Tokens are encrypted before storage.
+ *  A missing refreshToken (Google only returns it on first consent) never
+ *  clobbers a stored one. */
+export async function saveEmailAccount(
+  id: Identity,
+  input: { provider?: string; email: string; accessToken: string; refreshToken?: string | null },
+): Promise<void> {
+  const at = input.accessToken ? encryptToken(input.accessToken) : null;
+  const rt = input.refreshToken ? encryptToken(input.refreshToken) : null;
+  await withUser(id, async (client) => {
+    await client.query(
+      `INSERT INTO email_account (owner_id, provider, email, access_token, refresh_token)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (owner_id, email) DO UPDATE SET
+         provider      = EXCLUDED.provider,
+         access_token  = COALESCE(EXCLUDED.access_token, email_account.access_token),
+         refresh_token = COALESCE(EXCLUDED.refresh_token, email_account.refresh_token)`,
+      [id.userId, input.provider ?? "gmail", input.email.toLowerCase(), at, rt],
+    );
+  });
+}
+
+/** The caller's mailbox with decrypted tokens, or null if not connected. */
+export async function getEmailAccount(id: Identity): Promise<EmailAccount | null> {
+  return withUser(id, async (client) => {
+    const res = await client.query<{
+      email: string;
+      access_token: Buffer | null;
+      refresh_token: Buffer | null;
+      history_id: string | null;
+      watch_expiration: string | null;
+    }>(
+      `SELECT email, access_token, refresh_token, history_id, watch_expiration
+       FROM email_account WHERE owner_id = $1 ORDER BY created_at ASC LIMIT 1`,
+      [id.userId],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      email: row.email,
+      accessToken: row.access_token ? decryptToken(row.access_token) : "",
+      refreshToken: row.refresh_token ? decryptToken(row.refresh_token) : "",
+      historyId: row.history_id,
+      watchExpiration: row.watch_expiration,
+    };
+  });
+}
+
+export async function setWatchState(
+  id: Identity,
+  state: { historyId: string; watchExpiration: string | null },
+): Promise<void> {
+  await withUser(id, async (client) => {
+    await client.query(
+      `UPDATE email_account SET history_id = $2, watch_expiration = $3 WHERE owner_id = $1`,
+      [id.userId, state.historyId, state.watchExpiration],
+    );
+  });
+}
+
+export async function updateHistoryId(id: Identity, historyId: string): Promise<void> {
+  await withUser(id, async (client) => {
+    await client.query(`UPDATE email_account SET history_id = $2 WHERE owner_id = $1`, [
+      id.userId,
+      historyId,
+    ]);
+  });
+}
+
+export async function clearWatch(id: Identity): Promise<void> {
+  await withUser(id, async (client) => {
+    await client.query(`UPDATE email_account SET watch_expiration = NULL WHERE owner_id = $1`, [
+      id.userId,
+    ]);
+  });
+}
+
+/** Resolve a mailbox address to its owner via app_user (NOT RLS-scoped, so the
+ *  webhook can read it with no session). Assumes the connected Gmail equals the
+ *  user's login email (single-Google-identity model). */
+export async function ownerForMailbox(email: string): Promise<string | null> {
+  const res = await pool().query<{ id: string }>(
+    `SELECT id FROM app_user WHERE lower(email) = lower($1) LIMIT 1`,
+    [email],
+  );
+  return res.rows[0]?.id ?? null;
+}
+
+export type InboundReply = {
+  senderEmail: string;
+  threadId: string | null;
+  messageId: string;
+  snippet: string;
+  subject?: string | null;
+};
+
+/**
+ * Apply an inbound email reply to the matching contact on `ownerId`'s board:
+ * move it to Replied, flag unread, append a deduped `reply` event, and cache
+ * the Gmail thread id. Matches by thread id first, else by the prospect's email
+ * on an email-channel card. Idempotent per Gmail message id.
+ */
+export async function applyInboundReply(
+  ownerId: string,
+  r: InboundReply,
+): Promise<{ matched: boolean; duplicate?: boolean; contactId?: string }> {
+  const id: Identity = { userId: ownerId, role: "member" };
+  return withUser(id, async (client) => {
+    const found = await client.query<{ id: string }>(
+      `SELECT id FROM contact
+       WHERE owner_id = $1
+         AND (
+           ($2::text IS NOT NULL AND gmail_thread_id = $2)
+           OR (channel = 'email' AND email IS NOT NULL AND lower(email) = lower($3))
+         )
+       ORDER BY (gmail_thread_id = $2) DESC NULLS LAST, last_activity_at DESC
+       LIMIT 1`,
+      [ownerId, r.threadId, r.senderEmail],
+    );
+    const contactId = found.rows[0]?.id;
+    if (!contactId) return { matched: false };
+
+    const inserted = await client.query(
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id)
+       VALUES ($1, $2, 'reply', $3, $4)
+       ON CONFLICT (owner_id, external_id) DO NOTHING
+       RETURNING id`,
+      [contactId, ownerId, r.snippet || r.subject || "(reply)", r.messageId],
+    );
+    if (inserted.rowCount === 0) return { matched: true, duplicate: true, contactId };
+
+    await client.query(
+      `UPDATE contact
+       SET stage = 'replied', unread = true,
+           gmail_thread_id = COALESCE(gmail_thread_id, $2),
+           snooze_until = NULL, -- a reply wakes a dormant card
+           last_activity_at = now()
+       WHERE id = $1`,
+      [contactId, r.threadId],
+    );
+    return { matched: true, contactId };
+  });
+}

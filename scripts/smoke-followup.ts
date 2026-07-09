@@ -1,0 +1,142 @@
+/**
+ * Phase 3 verification:
+ *  - pure cadence logic (lib/followup): due detection, snooze, meeting-today,
+ *    Today bucketing with reply > meeting > due priority
+ *  - snooze / unsnooze / scheduleMeeting mutations against the seeded DB
+ *  - an inbound reply wakes a snoozed card
+ *  - founder cannot snooze a member's card (own-only writes)
+ *
+ * Usage: npx tsx scripts/smoke-followup.ts   (needs DATABASE_URL, TOKEN_ENCRYPTION_KEY)
+ * Run AFTER npm run db:apply.
+ */
+import {
+  bucketToday,
+  isDueForFollowup,
+  isMeetingToday,
+  isSnoozed,
+  todayCount,
+} from "@/lib/followup";
+import { getBoard, scheduleMeeting, snoozeCard, unsnoozeCard } from "@/lib/queries";
+import { applyInboundReply } from "@/lib/email-account";
+import type { AppSession } from "@/lib/session";
+import type { Contact } from "@/lib/types";
+
+try {
+  (process as { loadEnvFile?: (p: string) => void }).loadEnvFile?.(".env.local");
+} catch {
+  /* rely on process.env */
+}
+
+const A = "00000000-0000-0000-0000-00000000000a";
+const ALICE: AppSession = { userId: A, role: "member", name: "Alice", email: "alice@cloutkart.com" };
+const FOUNDER: AppSession = { userId: "00000000-0000-0000-0000-000000000001", role: "founder", name: "Priya" };
+const LUCAS = "a0000000-0000-0000-0000-000000000001";
+const SOFIA = "a0000000-0000-0000-0000-000000000002";
+const MARCUS = "a0000000-0000-0000-0000-000000000003";
+const ELENA = "a0000000-0000-0000-0000-000000000004";
+const RAVI = "a0000000-0000-0000-0000-000000000005";
+
+let failures = 0;
+function check(label: string, ok: boolean) {
+  console.log(`${ok ? "  ✓" : "  ✗"} ${label}`);
+  if (!ok) failures++;
+}
+
+const NOW = Date.now();
+const iso = (msFromNow: number) => new Date(NOW + msFromNow).toISOString();
+
+function contact(over: Partial<Contact>): Contact {
+  return {
+    id: "x",
+    owner_id: A,
+    name: "X",
+    company: null,
+    role_title: null,
+    channel: "email",
+    stage: "contacted",
+    digest: null,
+    unread: false,
+    last_activity_at: iso(-4 * 86_400_000),
+    email: null,
+    gmail_thread_id: null,
+    linkedin_url: null,
+    snooze_until: null,
+    next_meeting_at: null,
+    tags: [],
+    ...over,
+  };
+}
+
+async function main() {
+  console.log("pure cadence logic:");
+  check("contacted 4d ago is due", isDueForFollowup(contact({ stage: "contacted" }), NOW));
+  check("contacted 1d ago is not due", !isDueForFollowup(contact({ last_activity_at: iso(-86_400_000) }), NOW));
+  check("won is never due", !isDueForFollowup(contact({ stage: "won", last_activity_at: iso(-99 * 86_400_000) }), NOW));
+  check("unread is not a due nudge", !isDueForFollowup(contact({ unread: true }), NOW));
+  check("snoozed to future is snoozed", isSnoozed(contact({ snooze_until: iso(3 * 86_400_000) }), NOW));
+  check("snoozed to future is not due", !isDueForFollowup(contact({ snooze_until: iso(3 * 86_400_000) }), NOW));
+  check("past snooze is awake", !isSnoozed(contact({ snooze_until: iso(-86_400_000) }), NOW));
+  check("meeting later today detected", isMeetingToday(contact({ next_meeting_at: iso(2 * 3_600_000) }), NOW));
+
+  const bucket = bucketToday(
+    [
+      contact({ id: "r", unread: true, next_meeting_at: iso(3_600_000) }), // reply wins over meeting
+      contact({ id: "m", next_meeting_at: iso(3_600_000) }),
+      contact({ id: "d", stage: "contacted", last_activity_at: iso(-5 * 86_400_000) }),
+      contact({ id: "s", snooze_until: iso(86_400_000), last_activity_at: iso(-9 * 86_400_000) }), // excluded
+    ],
+    NOW,
+  );
+  check("bucket: reply > meeting priority", bucket.replies.some((c) => c.id === "r") && !bucket.meetings.some((c) => c.id === "r"));
+  check("bucket: meeting today", bucket.meetings.some((c) => c.id === "m"));
+  check("bucket: due follow-up", bucket.due.some((c) => c.id === "d"));
+  check("bucket: snoozed excluded from all", todayCount(bucket) === 3);
+
+  console.log("seeded Today (Alice):");
+  const board0 = await getBoard(ALICE, A);
+  const t0 = bucketToday(board0, NOW);
+  check("Marcus (unread) in replies", t0.replies.some((c) => c.id === MARCUS));
+  check("Elena (meeting today) in meetings", t0.meetings.some((c) => c.id === ELENA));
+  check("Ravi (snoozed) excluded from every bucket", ![...t0.replies, ...t0.meetings, ...t0.due].some((c) => c.id === RAVI));
+  check("Ravi is snoozed on the board", isSnoozed(board0.find((c) => c.id === RAVI)!, NOW));
+
+  console.log("snooze / unsnooze:");
+  const snoozed = await snoozeCard(ALICE, SOFIA, new Date(NOW + 5 * 86_400_000));
+  check("snoozeCard sets a future wake time", !!snoozed && isSnoozed(snoozed, NOW));
+  const afterSnooze = bucketToday(await getBoard(ALICE, A), NOW);
+  check("snoozed Sofia drops out of due", !afterSnooze.due.some((c) => c.id === SOFIA));
+  const woken = await unsnoozeCard(ALICE, SOFIA);
+  check("unsnoozeCard clears the wake time", !!woken && woken.snooze_until === null);
+
+  console.log("schedule meeting:");
+  const tomorrow = await scheduleMeeting(ALICE, SOFIA, new Date(NOW + 26 * 3_600_000));
+  check("meeting tomorrow is not 'today'", !!tomorrow && !isMeetingToday(tomorrow, NOW));
+  const todayMtg = await scheduleMeeting(ALICE, SOFIA, new Date(NOW + 3 * 3_600_000));
+  check("meeting later today IS 'today'", !!todayMtg && isMeetingToday(todayMtg, NOW));
+
+  console.log("a reply wakes a snoozed card:");
+  await snoozeCard(ALICE, LUCAS, new Date(NOW + 5 * 86_400_000));
+  await applyInboundReply(A, {
+    senderEmail: "lucas@nordicstudio.co",
+    threadId: `thread-followup-${Date.now()}`,
+    messageId: `followup-msg-${Date.now()}`,
+    snippet: "Actually, let's talk.",
+  });
+  const lucas = (await getBoard(ALICE, A)).find((c) => c.id === LUCAS)!;
+  check("reply cleared the snooze", lucas.snooze_until === null);
+  check("reply moved Lucas to replied", lucas.stage === "replied" && lucas.unread === true);
+
+  console.log("founder write isolation:");
+  const denied = await snoozeCard(FOUNDER, MARCUS, new Date(NOW + 86_400_000));
+  check("founder cannot snooze a member's card", denied === null);
+}
+
+main()
+  .then(() => {
+    console.log(failures === 0 ? "\n✓ Phase 3 smoke passed" : `\n✗ ${failures} check(s) failed`);
+    process.exit(failures === 0 ? 0 : 1);
+  })
+  .catch((err) => {
+    console.error("✗ smoke-followup failed to run:", err);
+    process.exit(1);
+  });

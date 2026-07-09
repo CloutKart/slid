@@ -1,0 +1,1212 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
+import type { Contact, JournalEvent, Stage, TeamMember } from "@/lib/types";
+import { STAGES } from "@/lib/types";
+import { bucketToday, isDueForFollowup, isSnoozed, todayCount, type TodayBuckets } from "@/lib/followup";
+import { checkTemplated } from "@/lib/guardrail";
+import AIPanel from "./ai-panel";
+import AnalyticsView from "./analytics-view";
+import Palette from "./palette";
+import ImportModal from "./import-modal";
+import TemplatesModal from "./templates-modal";
+import styles from "./board.module.css";
+
+type SessionInfo = { userId: string; role: "founder" | "member"; name: string };
+
+let clockSnapshot = Date.now();
+
+function subscribeClock(callback: () => void): () => void {
+  const update = () => {
+    clockSnapshot = Date.now();
+    callback();
+  };
+  update();
+  window.addEventListener("focus", update);
+  const interval = window.setInterval(update, 60_000);
+  return () => {
+    window.removeEventListener("focus", update);
+    window.clearInterval(interval);
+  };
+}
+
+function getClockSnapshot(): number {
+  return clockSnapshot;
+}
+
+function useNow(): number {
+  return useSyncExternalStore(subscribeClock, getClockSnapshot, getClockSnapshot);
+}
+
+const STAGE_META: Record<Stage, { label: string; num: string; tick: string }> = {
+  queued: { label: "Queued", num: "01", tick: "var(--stage-queued)" },
+  contacted: { label: "Reached out", num: "02", tick: "var(--stage-contacted)" },
+  replied: { label: "Replied", num: "03", tick: "var(--stage-replied)" },
+  meeting: { label: "In talks", num: "04", tick: "var(--stage-meeting)" },
+  won: { label: "Closed", num: "05", tick: "var(--stage-won)" },
+};
+
+const DIGEST_FALLBACK: Record<Stage, string> = {
+  queued: "Why we're reaching out",
+  contacted: "Sent — awaiting reply",
+  replied: "They replied — review the ask",
+  meeting: "In conversation — next step pending",
+  won: "Closed",
+};
+
+function digestOf(c: Contact): string {
+  return c.digest?.trim() || DIGEST_FALLBACK[c.stage];
+}
+
+function snoozePresets(): { label: string; until: Date }[] {
+  const d = (days: number) => new Date(Date.now() + days * 86_400_000);
+  const nextMonday = () => {
+    const m = new Date();
+    m.setHours(9, 0, 0, 0);
+    m.setDate(m.getDate() + ((8 - m.getDay()) % 7 || 7));
+    return m;
+  };
+  return [
+    { label: "3 days", until: d(3) },
+    { label: "1 week", until: d(7) },
+    { label: "next Monday", until: nextMonday() },
+  ];
+}
+
+function usePrefersReducedMotion(): boolean {
+  const [reduce, setReduce] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReduce(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return reduce;
+}
+
+type GmailStatus = { connected: boolean; email: string | null; watching: boolean };
+
+export default function Board({
+  initialContacts,
+  viewOwner,
+  viewOwnerName,
+  session,
+  team,
+  onSignOut,
+  onReconnect,
+}: {
+  initialContacts: Contact[];
+  viewOwner: string;
+  viewOwnerName: string;
+  session: SessionInfo;
+  team: TeamMember[];
+  onSignOut: () => Promise<void>;
+  onReconnect: () => Promise<void>;
+}) {
+  const router = useRouter();
+  const [contacts, setContacts] = useState<Contact[]>(initialContacts);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [showAdd, setShowAdd] = useState(false);
+  const [showBell, setShowBell] = useState(false);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [overStage, setOverStage] = useState<Stage | null>(null);
+  const [gmail, setGmail] = useState<GmailStatus | null>(null);
+  const [gmailBusy, setGmailBusy] = useState(false);
+  const [view, setView] = useState<"board" | "today" | "stats">("board");
+  const [showSnoozed, setShowSnoozed] = useState(false);
+  const [showCapture, setShowCapture] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+
+  const canWrite = viewOwner === session.userId;
+  const unread = contacts.filter((c) => c.unread);
+  const now = useNow();
+  const snoozed = contacts.filter((c) => isSnoozed(c, now));
+  const today = bucketToday(contacts, now);
+  const allTags = [...new Set(contacts.flatMap((c) => c.tags ?? []))].sort();
+
+  // ---- FLIP: animate any card whose position changed since last render ----
+  const reduceMotion = usePrefersReducedMotion();
+  const boardRef = useRef<HTMLDivElement>(null);
+  const prevRects = useRef<Map<string, DOMRect>>(new Map());
+  useLayoutEffect(() => {
+    const container = boardRef.current;
+    if (!container) return;
+    const cards = container.querySelectorAll<HTMLElement>("[data-card-id]");
+    const present = new Set<string>();
+    cards.forEach((el) => {
+      const id = el.dataset.cardId!;
+      present.add(id);
+      const next = el.getBoundingClientRect();
+      const prev = prevRects.current.get(id);
+      if (prev && !reduceMotion) {
+        const dx = prev.left - next.left;
+        const dy = prev.top - next.top;
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+          el.animate(
+            [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }],
+            { duration: 280, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+          );
+        }
+      }
+      prevRects.current.set(id, next);
+    });
+    for (const key of [...prevRects.current.keys()]) {
+      if (!present.has(key)) prevRects.current.delete(key);
+    }
+  }, [contacts, reduceMotion]);
+
+  // ---- Mutations ----
+  async function patch(body: Record<string, unknown>) {
+    const res = await fetch("/api/contacts", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error("request failed");
+    return res.json();
+  }
+
+  async function moveStage(id: string, toStage: Stage) {
+    if (!canWrite) return;
+    const snapshot = contacts;
+    setContacts((cs) =>
+      cs.map((c) => (c.id === id ? { ...c, stage: toStage, last_activity_at: new Date().toISOString() } : c)),
+    );
+    try {
+      const { contact } = await patch({ action: "move", contactId: id, toStage });
+      setContacts((cs) => cs.map((c) => (c.id === id ? contact : c)));
+    } catch {
+      setContacts(snapshot);
+    }
+  }
+
+  function advance(id: string) {
+    const c = contacts.find((x) => x.id === id);
+    if (!c) return;
+    const idx = STAGES.indexOf(c.stage);
+    if (idx < STAGES.length - 1) moveStage(id, STAGES[idx + 1]);
+  }
+
+  async function applyPatch(id: string, body: Record<string, unknown>, optimistic: Partial<Contact>) {
+    if (!canWrite) return;
+    const snapshot = contacts;
+    setContacts((cs) => cs.map((c) => (c.id === id ? { ...c, ...optimistic } : c)));
+    try {
+      const { contact } = await patch({ ...body, contactId: id });
+      if (contact) setContacts((cs) => cs.map((c) => (c.id === id ? contact : c)));
+    } catch {
+      setContacts(snapshot);
+    }
+  }
+
+  const snooze = (id: string, until: Date) =>
+    applyPatch(id, { action: "snooze", until: until.toISOString() }, { snooze_until: until.toISOString() });
+  const unsnooze = (id: string) =>
+    applyPatch(id, { action: "unsnooze" }, { snooze_until: null });
+  const scheduleMeeting = (id: string, at: Date | null) =>
+    applyPatch(
+      id,
+      { action: "schedule_meeting", at: at ? at.toISOString() : null },
+      { next_meeting_at: at ? at.toISOString() : null },
+    );
+  const setContactTags = (id: string, tags: string[]) => applyPatch(id, { action: "tags", tags }, { tags });
+
+  async function openCard(id: string) {
+    setOpenId(id);
+    setShowBell(false);
+    const c = contacts.find((x) => x.id === id);
+    if (c?.unread && canWrite) {
+      setContacts((cs) => cs.map((x) => (x.id === id ? { ...x, unread: false } : x)));
+      try {
+        await patch({ action: "read", contactId: id });
+      } catch {
+        /* non-critical */
+      }
+    }
+  }
+
+  function upsertContact(contact: Contact) {
+    setContacts((cs) => {
+      const exists = cs.some((c) => c.id === contact.id);
+      return exists ? cs.map((c) => (c.id === contact.id ? contact : c)) : [contact, ...cs];
+    });
+  }
+
+  // ---- Live updates: poll our own board so webhook-driven replies surface
+  // (and animate to Replied via FLIP) without a manual refresh. This polls the
+  // app, never Gmail. Paused while the user is actively interacting. ----
+  const interacting = draggingId !== null || showAdd || openId !== null;
+  const interactingRef = useRef(interacting);
+  useEffect(() => {
+    interactingRef.current = interacting;
+  }, [interacting]);
+  useEffect(() => {
+    if (!canWrite) return;
+    let cancelled = false;
+    async function refresh() {
+      if (interactingRef.current) return;
+      try {
+        const res = await fetch(`/api/contacts?owner=${viewOwner}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.contacts)) setContacts(data.contacts);
+      } catch {
+        /* transient */
+      }
+    }
+    const iv = setInterval(refresh, 15000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [canWrite, viewOwner]);
+
+  // ---- Gmail connection status (own board only) ----
+  useEffect(() => {
+    if (!canWrite) return;
+    let cancelled = false;
+    fetch("/api/gmail")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d) setGmail(d);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canWrite]);
+
+  // ⌘K / Ctrl-K opens the command palette.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((s) => !s);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  async function enableGmail() {
+    setGmailBusy(true);
+    try {
+      const res = await fetch("/api/gmail", { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        setGmail((g) => ({ connected: true, email: g?.email ?? null, watching: !!data.watching }));
+      }
+    } finally {
+      setGmailBusy(false);
+    }
+  }
+
+  const openContact = contacts.find((c) => c.id === openId) ?? null;
+
+  return (
+    <div className={styles.shell}>
+      <header className={styles.header}>
+        <div className={styles.brand}>
+          <span className={styles.wordmark}>slid</span>
+          <span className="eyebrow">
+            {canWrite ? "your board" : `${viewOwnerName}'s board`}
+          </span>
+        </div>
+
+        <div className={styles.viewToggle}>
+          <button
+            className={view === "board" ? styles.viewActive : styles.viewBtn}
+            onClick={() => setView("board")}
+          >
+            board
+          </button>
+          <button
+            className={view === "today" ? styles.viewActive : styles.viewBtn}
+            onClick={() => setView("today")}
+          >
+            today{todayCount(today) > 0 ? ` · ${todayCount(today)}` : ""}
+          </button>
+          <button
+            className={view === "stats" ? styles.viewActive : styles.viewBtn}
+            onClick={() => setView("stats")}
+          >
+            stats
+          </button>
+        </div>
+
+        <div className={styles.spacer} />
+
+        <div className={styles.headerControls}>
+          {!canWrite && <span className={styles.readonlyPill}>read-only</span>}
+
+          {canWrite &&
+            gmail &&
+            (gmail.connected ? (
+              gmail.watching ? (
+                <span className={styles.readonlyPill} title={gmail.email ?? undefined}>
+                  gmail live ✓
+                </span>
+              ) : (
+                <button className="btn" disabled={gmailBusy} onClick={enableGmail}>
+                  {gmailBusy ? "enabling…" : "enable gmail replies"}
+                </button>
+              )
+            ) : (
+              <form action={onReconnect}>
+                <button className="btn" type="submit">
+                  connect gmail
+                </button>
+              </form>
+            ))}
+
+          {session.role === "founder" && team.length > 0 && (
+            <select
+              className={styles.select}
+              value={viewOwner}
+              onChange={(e) => router.push(`/?owner=${e.target.value}`)}
+              aria-label="Whose board to view"
+            >
+              {team.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id === session.userId ? "You" : m.name ?? m.email}
+                  {m.role === "founder" ? " · founder" : ""}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {canWrite && snoozed.length > 0 && (
+            <div className={styles.bellWrap}>
+              <button className={styles.bell} onClick={() => setShowSnoozed((s) => !s)}>
+                zzz {snoozed.length}
+              </button>
+              {showSnoozed && (
+                <div className={styles.bellMenu}>
+                  {snoozed.map((c) => (
+                    <div key={c.id} className={styles.snoozeItem}>
+                      <button
+                        className={styles.snoozeItemMain}
+                        onClick={() => {
+                          openCard(c.id);
+                          setShowSnoozed(false);
+                        }}
+                      >
+                        <div className={styles.cardName}>{c.name}</div>
+                        <div className={styles.cardMeta}>
+                          wakes {new Date(c.snooze_until!).toLocaleDateString()}
+                        </div>
+                      </button>
+                      <button className="btn" onClick={() => unsnooze(c.id)}>
+                        wake
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className={styles.bellWrap}>
+            <button
+              className={styles.bell}
+              onClick={() => setShowBell((s) => !s)}
+              aria-label="Notifications"
+            >
+              bell
+              {unread.length > 0 && <span className={styles.bellDot}>{unread.length}</span>}
+            </button>
+            {showBell && (
+              <div className={styles.bellMenu}>
+                {unread.length === 0 ? (
+                  <div className={styles.bellEmpty}>No new replies.</div>
+                ) : (
+                  unread.map((c) => (
+                    <button key={c.id} className={styles.bellItem} onClick={() => openCard(c.id)}>
+                      <div className={styles.cardName}>{c.name}</div>
+                      <div className={styles.cardMeta}>{digestOf(c)}</div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          <button className="btn" onClick={() => setShowPalette(true)} title="Search (⌘K)">
+            search ⌘K
+          </button>
+
+          {canWrite && (
+            <button className="btn" onClick={() => setShowImport(true)} title="Import CSV">
+              import
+            </button>
+          )}
+
+          {canWrite && (
+            <button className="btn" onClick={() => setShowCapture(true)} title="LinkedIn capture setup">
+              capture
+            </button>
+          )}
+
+          {canWrite && (
+            <button className="btn btn--primary" onClick={() => setShowAdd(true)}>
+              + outreach
+            </button>
+          )}
+
+          <form action={onSignOut}>
+            <button type="submit" className="btn">
+              logout
+            </button>
+          </form>
+        </div>
+      </header>
+
+      {view === "board" ? (
+      <>
+        {allTags.length > 0 && (
+          <div className={styles.filterRow}>
+            <button
+              className={!tagFilter ? styles.tagPillActive : styles.tagPill}
+              onClick={() => setTagFilter(null)}
+            >
+              all
+            </button>
+            {allTags.map((t) => (
+              <button
+                key={t}
+                className={tagFilter === t ? styles.tagPillActive : styles.tagPill}
+                onClick={() => setTagFilter((cur) => (cur === t ? null : t))}
+              >
+                #{t}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className={styles.board} ref={boardRef}>
+          {STAGES.map((stage) => {
+            const meta = STAGE_META[stage];
+            const items = contacts.filter(
+              (c) =>
+                c.stage === stage &&
+                !isSnoozed(c, now) &&
+                (!tagFilter || (c.tags ?? []).includes(tagFilter)),
+            );
+          return (
+            <section
+              key={stage}
+              className={`${styles.column} ${overStage === stage ? styles.columnOver : ""}`}
+              onDragOver={(e) => {
+                if (!canWrite || !draggingId) return;
+                e.preventDefault();
+                setOverStage(stage);
+              }}
+              onDragLeave={() => setOverStage((s) => (s === stage ? null : s))}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (draggingId) moveStage(draggingId, stage);
+                setDraggingId(null);
+                setOverStage(null);
+              }}
+            >
+              <div className={styles.columnHead}>
+                <span className={styles.columnNum}>{meta.num}</span>
+                <span className={styles.columnLabel}>{meta.label}</span>
+                <span className={styles.columnCount}>{items.length}</span>
+              </div>
+              <div className={styles.columnBody}>
+                {items.map((c) => (
+                  <article
+                    key={c.id}
+                    data-card-id={c.id}
+                    draggable={canWrite}
+                    onDragStart={() => setDraggingId(c.id)}
+                    onDragEnd={() => {
+                      setDraggingId(null);
+                      setOverStage(null);
+                    }}
+                    onClick={() => openCard(c.id)}
+                    className={[
+                      styles.card,
+                      canWrite ? styles.cardDrag : "",
+                      draggingId === c.id ? styles.cardDragging : "",
+                    ].join(" ")}
+                  >
+                    <div className={styles.cardTop}>
+                      <span className={c.channel === "email" ? "tag tag--email" : "tag tag--linkedin"}>
+                        {c.channel === "email" ? "mail" : "in"}
+                      </span>
+                      {c.unread ? (
+                        <span className={styles.unreadDot} title="Unread reply" />
+                      ) : isDueForFollowup(c, now) ? (
+                        <span className={styles.stale}>due</span>
+                      ) : null}
+                    </div>
+                    <div className={styles.cardName}>{c.name}</div>
+                    <div className={styles.cardMeta}>
+                      {[c.role_title, c.company].filter(Boolean).join(" · ")}
+                    </div>
+                    <div className={styles.digest}>
+                      <span className={styles.tick} style={{ background: meta.tick }} />
+                      <span>{digestOf(c)}</span>
+                    </div>
+                    {(c.tags?.length ?? 0) > 0 && (
+                      <div className={styles.cardTags}>
+                        {c.tags.map((t) => (
+                          <span key={t} className={styles.cardTag}>
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </section>
+          );
+          })}
+        </div>
+      </>
+      ) : view === "today" ? (
+        <TodayView buckets={today} canWrite={canWrite} onOpen={openCard} onSnooze={snooze} />
+      ) : (
+        <AnalyticsView owner={viewOwner} />
+      )}
+
+      {openContact && (
+        <Drawer
+          contact={openContact}
+          canWrite={canWrite}
+          now={now}
+          onClose={() => setOpenId(null)}
+          onAdvance={() => advance(openContact.id)}
+          onEvent={upsertContact}
+          onAcceptStage={(stage) => moveStage(openContact.id, stage)}
+          onSnooze={snooze}
+          onUnsnooze={unsnooze}
+          onScheduleMeeting={scheduleMeeting}
+          onSetTags={setContactTags}
+          patch={patch}
+        />
+      )}
+
+      {showAdd && (
+        <AddModal
+          onClose={() => setShowAdd(false)}
+          onCreated={(c) => {
+            upsertContact(c);
+            setShowAdd(false);
+          }}
+        />
+      )}
+
+      {showCapture && <CaptureModal onClose={() => setShowCapture(false)} />}
+
+      {showImport && (
+        <ImportModal
+          onClose={() => setShowImport(false)}
+          onImported={() => {
+            fetch(`/api/contacts?owner=${viewOwner}`)
+              .then((r) => r.json())
+              .then((d) => d.contacts && setContacts(d.contacts))
+              .catch(() => {});
+          }}
+        />
+      )}
+
+      {showPalette && (
+        <Palette
+          owner={viewOwner}
+          onClose={() => setShowPalette(false)}
+          onOpen={openCard}
+          commands={[
+            { label: "board", run: () => setView("board") },
+            { label: "today", run: () => setView("today") },
+            { label: "stats", run: () => setView("stats") },
+            ...(canWrite
+              ? [
+                  { label: "new outreach", run: () => setShowAdd(true) },
+                  { label: "import csv", run: () => setShowImport(true) },
+                ]
+              : []),
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ---------------- LinkedIn capture settings ---------------- */
+
+function CaptureModal({ onClose }: { onClose: () => void }) {
+  const [token, setToken] = useState<string | null>(null);
+  const [endpoint] = useState(() =>
+    typeof window === "undefined" ? "" : `${window.location.origin}/api/linkedin`,
+  );
+  const [copied, setCopied] = useState("");
+
+  useEffect(() => {
+    fetch("/api/linkedin/token")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setToken(d.token))
+      .catch(() => {});
+  }, []);
+
+  async function rotate() {
+    const res = await fetch("/api/linkedin/token", { method: "POST" });
+    if (res.ok) setToken((await res.json()).token);
+  }
+
+  function copy(value: string, which: string) {
+    navigator.clipboard?.writeText(value);
+    setCopied(which);
+    setTimeout(() => setCopied(""), 1200);
+  }
+
+  return (
+    <div className={styles.modal} onClick={onClose}>
+      <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+        <p className="eyebrow" style={{ marginBottom: 12 }}>
+          linkedin capture
+        </p>
+        <p style={{ color: "var(--fg-dim)", fontSize: 12, marginTop: 0, marginBottom: 16 }}>
+          Passive logging only — the extension journals messages you send/receive in
+          your own LinkedIn session. It never sends, scrapes, or automates anything.
+          You can also log any touch by hand from a card.
+        </p>
+
+        <div className={styles.field}>
+          <label className={styles.label}>Ingest endpoint</label>
+          <div className={styles.actionRow}>
+            <input className="input" readOnly value={endpoint} />
+            <button className="btn" onClick={() => copy(endpoint, "url")}>
+              {copied === "url" ? "✓" : "copy"}
+            </button>
+          </div>
+        </div>
+
+        <div className={styles.field}>
+          <label className={styles.label}>Ingest token (bearer)</label>
+          <div className={styles.actionRow}>
+            <input className="input" readOnly value={token ?? "…"} />
+            <button className="btn" onClick={() => token && copy(token, "tok")}>
+              {copied === "tok" ? "✓" : "copy"}
+            </button>
+            <button className="btn" onClick={rotate}>
+              rotate
+            </button>
+          </div>
+        </div>
+
+        <p style={{ color: "var(--fg-faint)", fontSize: 11, marginTop: 8 }}>
+          Load the unpacked extension in <code>/extension</code>, then paste this
+          endpoint + token into its options. Rotating invalidates the old token.
+        </p>
+        <div className={styles.actionRow} style={{ marginTop: 12, justifyContent: "flex-end" }}>
+          <button className="btn btn--primary" onClick={onClose}>
+            done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Drawer ---------------- */
+
+function Drawer({
+  contact,
+  canWrite,
+  now,
+  onClose,
+  onAdvance,
+  onEvent,
+  onAcceptStage,
+  onSnooze,
+  onUnsnooze,
+  onScheduleMeeting,
+  onSetTags,
+  patch,
+}: {
+  contact: Contact;
+  canWrite: boolean;
+  now: number;
+  onClose: () => void;
+  onAdvance: () => void;
+  onEvent: (c: Contact) => void;
+  onAcceptStage: (stage: Stage) => void;
+  onSnooze: (id: string, until: Date) => void;
+  onUnsnooze: (id: string) => void;
+  onScheduleMeeting: (id: string, at: Date | null) => void;
+  onSetTags: (id: string, tags: string[]) => void;
+  patch: (body: Record<string, unknown>) => Promise<{ contact?: Contact; event?: JournalEvent }>;
+}) {
+  const [events, setEvents] = useState<JournalEvent[]>([]);
+  const [draft, setDraft] = useState("");
+  const [meetingInput, setMeetingInput] = useState("");
+  const [tagInput, setTagInput] = useState("");
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const snoozedUntil = isSnoozed(contact, now) ? contact.snooze_until : null;
+  const draftWarning = draft.trim().length > 20 ? checkTemplated(draft) : null;
+
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/journal?contactId=${contact.id}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (active) setEvents(d.events ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [contact.id]);
+
+  async function log(kind: "sent" | "meeting" | "note") {
+    if (!draft.trim() || busy) return;
+    setBusy(true);
+    try {
+      const { event } = await patch({ action: "log", contactId: contact.id, kind, body: draft.trim() });
+      if (event) setEvents((e) => [event, ...e]);
+      setDraft("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Manual inbound logging (the only way to record a LinkedIn reply — no API).
+  // Moves the card to Replied, same as an auto-logged email reply.
+  async function logTheirReply() {
+    if (!draft.trim() || busy) return;
+    setBusy(true);
+    try {
+      const { contact: updated } = await patch({ action: "reply", contactId: contact.id, body: draft.trim() });
+      if (updated) onEvent(updated);
+      setEvents((e) => [
+        {
+          id: crypto.randomUUID(),
+          contact_id: contact.id,
+          owner_id: contact.owner_id,
+          kind: "reply",
+          body: draft.trim(),
+          occurred_at: new Date().toISOString(),
+        },
+        ...e,
+      ]);
+      setDraft("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const meta = STAGE_META[contact.stage];
+
+  return (
+    <>
+      <div className={styles.overlay} onClick={onClose} />
+      <aside className={styles.drawer}>
+        <div className={styles.drawerHead}>
+          <button className={styles.drawerClose} onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+          <div className={styles.cardName} style={{ fontSize: 18 }}>
+            {contact.name}
+          </div>
+          <div className={styles.cardMeta}>
+            {[contact.role_title, contact.company].filter(Boolean).join(" · ")}
+          </div>
+        </div>
+
+        <div className={styles.drawerBody}>
+          <p className="eyebrow" style={{ marginBottom: 6 }}>
+            digest · {meta.label.toLowerCase()}
+          </p>
+          <div className={styles.digestBlock}>{digestOf(contact)}</div>
+
+          <div className={styles.tagEditor}>
+            {(contact.tags ?? []).map((t) => (
+              <span key={t} className={styles.cardTag}>
+                #{t}
+                {canWrite && (
+                  <button
+                    className={styles.tagX}
+                    onClick={() => onSetTags(contact.id, (contact.tags ?? []).filter((x) => x !== t))}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+            {canWrite && (
+              <input
+                className={styles.tagInput}
+                placeholder="+ tag"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && tagInput.trim()) {
+                    onSetTags(contact.id, [...(contact.tags ?? []), tagInput.trim()]);
+                    setTagInput("");
+                  }
+                }}
+              />
+            )}
+          </div>
+
+          <AIPanel
+            contact={contact}
+            canWrite={canWrite}
+            onAcceptStage={onAcceptStage}
+            onContactUpdate={onEvent}
+          />
+
+          <p className="eyebrow" style={{ marginBottom: 6 }}>
+            journal
+          </p>
+          <div className={styles.timeline}>
+            {events.length === 0 && <div className={styles.bellEmpty}>No events yet.</div>}
+            {events.map((e) => (
+              <div key={e.id} className={styles.event}>
+                <div>
+                  <div className={styles.eventKind}>{e.kind}</div>
+                  <div className={styles.eventTime}>
+                    {new Date(e.occurred_at).toLocaleString()}
+                  </div>
+                </div>
+                <div className={styles.eventBody}>{e.body}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {canWrite && (
+          <div className={styles.actions}>
+            <textarea
+              className="input"
+              rows={2}
+              placeholder="Log a message, meeting, or note…"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            {draftWarning?.tooTemplated && (
+              <span className={styles.chipAccent} title={draftWarning.reasons.join("; ")}>
+                too templated — {draftWarning.reasons[0]}
+              </span>
+            )}
+            <div className={styles.actionRow}>
+              <button className="btn" disabled={busy} onClick={() => setShowTemplates(true)}>
+                templates
+              </button>
+              <button className="btn" disabled={busy} onClick={() => log("sent")}>
+                {contact.channel === "linkedin" ? "log LinkedIn msg" : "log message"}
+              </button>
+              <button className="btn" disabled={busy} onClick={logTheirReply}>
+                log their reply
+              </button>
+              <button className="btn" disabled={busy} onClick={() => log("meeting")}>
+                log meeting
+              </button>
+              <button className="btn" disabled={busy} onClick={() => log("note")}>
+                add note
+              </button>
+              {contact.stage !== "won" && (
+                <button
+                  className="btn btn--primary"
+                  onClick={() => {
+                    onAdvance();
+                    onClose();
+                  }}
+                >
+                  advance stage →
+                </button>
+              )}
+            </div>
+
+            <div className={styles.followupRow}>
+              <span className={styles.followupLabel}>snooze</span>
+              {snoozedUntil ? (
+                <>
+                  <span className={styles.cardMeta}>
+                    until {new Date(snoozedUntil).toLocaleDateString()}
+                  </span>
+                  <button className="btn" onClick={() => onUnsnooze(contact.id)}>
+                    wake now
+                  </button>
+                </>
+              ) : (
+                snoozePresets().map((p) => (
+                  <button key={p.label} className="btn" onClick={() => onSnooze(contact.id, p.until)}>
+                    {p.label}
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div className={styles.followupRow}>
+              <span className={styles.followupLabel}>meeting</span>
+              <input
+                className="input"
+                type="datetime-local"
+                style={{ flex: 1, minWidth: 0 }}
+                value={meetingInput}
+                onChange={(e) => setMeetingInput(e.target.value)}
+              />
+              <button
+                className="btn"
+                disabled={!meetingInput}
+                onClick={() => onScheduleMeeting(contact.id, new Date(meetingInput))}
+              >
+                set
+              </button>
+              {contact.next_meeting_at && (
+                <button className="btn" onClick={() => onScheduleMeeting(contact.id, null)}>
+                  clear
+                </button>
+              )}
+            </div>
+            {contact.next_meeting_at && (
+              <span className={styles.cardMeta}>
+                next meeting: {new Date(contact.next_meeting_at).toLocaleString()}
+              </span>
+            )}
+          </div>
+        )}
+      </aside>
+      {showTemplates && (
+        <TemplatesModal
+          onClose={() => setShowTemplates(false)}
+          onInsert={(b) => setDraft(b)}
+          initialBody={draft}
+        />
+      )}
+    </>
+  );
+}
+
+/* ---------------- Add modal ---------------- */
+
+function AddModal({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (c: Contact) => void;
+}) {
+  const [name, setName] = useState("");
+  const [company, setCompany] = useState("");
+  const [roleTitle, setRoleTitle] = useState("");
+  const [channel, setChannel] = useState<"email" | "linkedin">("email");
+  const [email, setEmail] = useState("");
+  const [linkedinUrl, setLinkedinUrl] = useState("");
+  const [hook, setHook] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/contacts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          company: company.trim() || null,
+          role_title: roleTitle.trim() || null,
+          channel,
+          email: email.trim() || null,
+          linkedin_url: linkedinUrl.trim() || null,
+          hook: hook.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error("failed");
+      const { contact } = await res.json();
+      onCreated(contact);
+    } catch {
+      setError("Could not add. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={styles.modal} onClick={onClose}>
+      <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+        <p className="eyebrow" style={{ marginBottom: 14 }}>
+          new outreach
+        </p>
+        <div className={styles.field}>
+          <label className={styles.label}>Name</label>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        </div>
+        <div className={styles.field}>
+          <label className={styles.label}>Company</label>
+          <input className="input" value={company} onChange={(e) => setCompany(e.target.value)} />
+        </div>
+        <div className={styles.field}>
+          <label className={styles.label}>Role</label>
+          <input className="input" value={roleTitle} onChange={(e) => setRoleTitle(e.target.value)} />
+        </div>
+        <div className={styles.field}>
+          <label className={styles.label}>Channel</label>
+          <div className={styles.segmented}>
+            <button
+              className={`${styles.seg} ${channel === "email" ? styles.segActive : ""}`}
+              onClick={() => setChannel("email")}
+            >
+              [mail]
+            </button>
+            <button
+              className={`${styles.seg} ${channel === "linkedin" ? styles.segActive : ""}`}
+              onClick={() => setChannel("linkedin")}
+            >
+              [in]
+            </button>
+          </div>
+        </div>
+        {channel === "email" && (
+          <div className={styles.field}>
+            <label className={styles.label}>Email — used to match their reply</label>
+            <input
+              className="input"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@company.com"
+            />
+          </div>
+        )}
+        {channel === "linkedin" && (
+          <div className={styles.field}>
+            <label className={styles.label}>LinkedIn URL — used by capture to match</label>
+            <input
+              className="input"
+              value={linkedinUrl}
+              onChange={(e) => setLinkedinUrl(e.target.value)}
+              placeholder="https://www.linkedin.com/in/…"
+            />
+          </div>
+        )}
+        <div className={styles.field}>
+          <label className={styles.label}>Hook — why you&apos;re reaching out</label>
+          <input className="input" value={hook} onChange={(e) => setHook(e.target.value)} />
+        </div>
+        {error && <p style={{ color: "var(--accent)", fontSize: 12 }}>{error}</p>}
+        <div className={styles.actionRow} style={{ marginTop: 8, justifyContent: "flex-end" }}>
+          <button className="btn" onClick={onClose}>
+            cancel
+          </button>
+          <button className="btn btn--primary" disabled={busy || !name.trim()} onClick={submit}>
+            add card
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Today view ---------------- */
+
+function TodayView({
+  buckets,
+  canWrite,
+  onOpen,
+  onSnooze,
+}: {
+  buckets: TodayBuckets;
+  canWrite: boolean;
+  onOpen: (id: string) => void;
+  onSnooze: (id: string, until: Date) => void;
+}) {
+  const empty = todayCount(buckets) === 0;
+  return (
+    <div className={styles.today}>
+      {empty && (
+        <div className={styles.todayEmpty}>
+          nothing needs you right now — the queue is clear.
+        </div>
+      )}
+      <TodaySection
+        title="replies to handle"
+        tint="var(--accent)"
+        items={buckets.replies}
+        onOpen={onOpen}
+      />
+      <TodaySection
+        title="meetings today"
+        tint="var(--linkedin)"
+        items={buckets.meetings}
+        onOpen={onOpen}
+        meta={(c) =>
+          c.next_meeting_at
+            ? new Date(c.next_meeting_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : ""
+        }
+      />
+      <TodaySection
+        title="follow-ups due"
+        tint="var(--stage-contacted)"
+        items={buckets.due}
+        onOpen={onOpen}
+        onSnooze={canWrite ? onSnooze : undefined}
+      />
+    </div>
+  );
+}
+
+function TodaySection({
+  title,
+  tint,
+  items,
+  onOpen,
+  onSnooze,
+  meta,
+}: {
+  title: string;
+  tint: string;
+  items: Contact[];
+  onOpen: (id: string) => void;
+  onSnooze?: (id: string, until: Date) => void;
+  meta?: (c: Contact) => string;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <section className={styles.todaySection}>
+      <div className={styles.todaySectionHead}>
+        <span className={styles.tick} style={{ background: tint, minHeight: 12 }} />
+        <span className="eyebrow">{title}</span>
+        <span className={styles.columnCount}>{items.length}</span>
+      </div>
+      {items.map((c) => (
+        <div key={c.id} className={styles.todayRow}>
+          <button className={styles.todayRowMain} onClick={() => onOpen(c.id)}>
+            <span className={c.channel === "email" ? "tag tag--email" : "tag tag--linkedin"}>
+              {c.channel === "email" ? "mail" : "in"}
+            </span>
+            <span className={styles.cardName}>{c.name}</span>
+            {c.triage && c.triage !== "needs_reply" && (
+              <span className={styles.chip}>{c.triage.replace("_", " ")}</span>
+            )}
+            {c.has_draft && <span className={styles.chipAccent}>✎ draft</span>}
+            <span className={styles.cardMeta}>{meta ? meta(c) : digestOf(c)}</span>
+          </button>
+          {onSnooze && (
+            <button
+              className="btn"
+              onClick={() => onSnooze(c.id, new Date(Date.now() + 3 * 86_400_000))}
+            >
+              snooze 3d
+            </button>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
