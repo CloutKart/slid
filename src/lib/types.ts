@@ -100,11 +100,23 @@ export type ChannelStat = {
   replyRate: number; // replied / reached, 0..1
 };
 
+export type TagStat = { tag: string; n: number };
+export type WeekStat = { weekStart: string; touches: number; replies: number };
+
 export type Analytics = {
   totalContacts: number;
   stageCounts: Record<Stage, number>;
   byChannel: ChannelStat[];
   medianTimeToReplyHours: number | null;
+  activePipeline: number; // stage in contacted/replied/meeting
+  won: number;
+  winRate: number; // won / reached, 0..1
+  unread: number; // replies still to handle
+  dueNow: number; // follow-ups past cadence
+  meetingsUpcoming: number; // next_meeting_at >= now
+  avgTouchesPerContact: number;
+  topTags: TagStat[];
+  weekly: WeekStat[]; // last 8 weeks of activity
 };
 
 export type SearchHit = Contact & { snippet: string | null };

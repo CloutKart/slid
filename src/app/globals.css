@@ -32,9 +32,33 @@
 
   --radius: 2px;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Menlo", "Consolas", monospace;
+
+  /* Scrollbar palette — derived from the theme tokens, so scrollbars match the
+     canvas and adapt automatically if the palette changes. Coral is reserved for
+     attention, so the thumb uses neutral shades (never the accent). */
+  color-scheme: dark;
+  --scroll-thumb: var(--border);
+  --scroll-thumb-hover: var(--fg-faint);
+  --scroll-track: transparent;
 }
 
 * { box-sizing: border-box; }
+
+/* ---- Theme-aware scrollbars ---- */
+* {
+  scrollbar-width: thin; /* Firefox */
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--scroll-track); }
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 6px;
+  border: 2px solid transparent; /* inset padding shows the underlying surface */
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); }
+::-webkit-scrollbar-corner { background: transparent; }
 
 html, body {
   margin: 0;

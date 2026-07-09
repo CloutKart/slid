@@ -59,6 +59,14 @@ function digestOf(c: Contact): string {
   return c.digest?.trim() || DIGEST_FALLBACK[c.stage];
 }
 
+function relativeTime(iso: string, now: number): string {
+  const s = Math.max(0, (now - new Date(iso).getTime()) / 1000);
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m ago`;
+  if (s < 86_400) return `${Math.round(s / 3600)}h ago`;
+  const d = Math.round(s / 86_400);
+  return d < 14 ? `${d}d ago` : `${Math.round(d / 7)}w ago`;
+}
+
 function snoozePresets(): { label: string; until: Date }[] {
   const d = (days: number) => new Date(Date.now() + days * 86_400_000);
   const nextMonday = () => {
@@ -573,7 +581,7 @@ export default function Board({
         </div>
       </>
       ) : view === "today" ? (
-        <TodayView buckets={today} canWrite={canWrite} onOpen={openCard} onSnooze={snooze} />
+        <TodayView buckets={today} canWrite={canWrite} now={now} onOpen={openCard} onSnooze={snooze} />
       ) : (
         <AnalyticsView owner={viewOwner} />
       )}
@@ -1117,36 +1125,47 @@ function AddModal({
 function TodayView({
   buckets,
   canWrite,
+  now,
   onOpen,
   onSnooze,
 }: {
   buckets: TodayBuckets;
   canWrite: boolean;
+  now: number;
   onOpen: (id: string) => void;
   onSnooze: (id: string, until: Date) => void;
 }) {
   const empty = todayCount(buckets) === 0;
+  const dateStr = new Date(now).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
   return (
     <div className={styles.today}>
-      {empty && (
-        <div className={styles.todayEmpty}>
-          nothing needs you right now — the queue is clear.
+      <div className={styles.todayHead}>
+        <span className={styles.todayDate}>{dateStr}</span>
+        <div className={styles.summaryChips}>
+          <span className={`${styles.summaryChip} ${buckets.replies.length ? styles.summaryChipAccent : ""}`}>
+            <b>{buckets.replies.length}</b> to handle
+          </span>
+          <span className={styles.summaryChip}>
+            <b>{buckets.meetings.length}</b> meetings
+          </span>
+          <span className={styles.summaryChip}>
+            <b>{buckets.due.length}</b> due
+          </span>
         </div>
+      </div>
+      {empty && (
+        <div className={styles.todayEmpty}>nothing needs you right now — the queue is clear.</div>
       )}
-      <TodaySection
-        title="replies to handle"
-        tint="var(--accent)"
-        items={buckets.replies}
-        onOpen={onOpen}
-      />
+      <TodaySection title="replies to handle" tint="var(--accent)" items={buckets.replies} now={now} onOpen={onOpen} />
       <TodaySection
         title="meetings today"
         tint="var(--linkedin)"
         items={buckets.meetings}
+        now={now}
         onOpen={onOpen}
         meta={(c) =>
           c.next_meeting_at
-            ? new Date(c.next_meeting_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            ? `meeting ${new Date(c.next_meeting_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
             : ""
         }
       />
@@ -1154,6 +1173,7 @@ function TodayView({
         title="follow-ups due"
         tint="var(--stage-contacted)"
         items={buckets.due}
+        now={now}
         onOpen={onOpen}
         onSnooze={canWrite ? onSnooze : undefined}
       />
@@ -1165,6 +1185,7 @@ function TodaySection({
   title,
   tint,
   items,
+  now,
   onOpen,
   onSnooze,
   meta,
@@ -1172,6 +1193,7 @@ function TodaySection({
   title: string;
   tint: string;
   items: Contact[];
+  now: number;
   onOpen: (id: string) => void;
   onSnooze?: (id: string, until: Date) => void;
   meta?: (c: Contact) => string;
@@ -1197,14 +1219,14 @@ function TodaySection({
             {c.has_draft && <span className={styles.chipAccent}>✎ draft</span>}
             <span className={styles.cardMeta}>{meta ? meta(c) : digestOf(c)}</span>
           </button>
-          {onSnooze && (
-            <button
-              className="btn"
-              onClick={() => onSnooze(c.id, new Date(Date.now() + 3 * 86_400_000))}
-            >
-              snooze 3d
-            </button>
-          )}
+          <div className={styles.todayRowRight}>
+            <span className={styles.rowAge}>{relativeTime(c.last_activity_at, now)}</span>
+            {onSnooze && (
+              <button className="btn" onClick={() => onSnooze(c.id, new Date(now + 3 * 86_400_000))}>
+                snooze 3d
+              </button>
+            )}
+          </div>
         </div>
       ))}
     </section>

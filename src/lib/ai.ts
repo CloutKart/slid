@@ -12,25 +12,46 @@ export function aiEnabled(): boolean {
 
 type Msg = { role: "system" | "user"; content: string };
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Parse Groq's "Please try again in 940ms / 1.2s" hint into ms. */
+function retryAfterMs(body: string): number | null {
+  const m = body.match(/try again in ([\d.]+)\s*(ms|s)/i);
+  if (!m) return null;
+  return m[2].toLowerCase() === "s" ? Math.round(parseFloat(m[1]) * 1000) : Math.round(parseFloat(m[1]));
+}
+
 async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: number } = {}): Promise<string> {
   const key = process.env.GROQ_API_KEY;
   if (!key) throw new Error("GROQ_API_KEY is not set");
   // Read config at call time so tests can point GROQ_BASE_URL at a local stub.
   const baseUrl = process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1";
   const model = process.env.GROQ_MODEL || "llama-3.1-8b-instant";
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature: opts.temperature ?? 0.3,
-      ...(opts.json ? { response_format: { type: "json_object" } } : {}),
-    }),
-  });
-  if (!res.ok) throw new Error(`groq ${res.status}: ${await res.text()}`);
-  const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  return json.choices?.[0]?.message?.content ?? "";
+
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: opts.temperature ?? 0.3,
+        ...(opts.json ? { response_format: { type: "json_object" } } : {}),
+      }),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      return json.choices?.[0]?.message?.content ?? "";
+    }
+    const body = await res.text();
+    // Back off + retry on rate limit (429) or transient 5xx.
+    if ((res.status === 429 || res.status >= 500) && attempt < 6) {
+      const wait = (res.status === 429 ? retryAfterMs(body) : null) ?? Math.min(8000, 500 * 2 ** attempt);
+      await sleep(wait + 250);
+      continue;
+    }
+    throw new Error(`groq ${res.status}: ${body}`);
+  }
 }
 
 /** Parse a model response as JSON, tolerating ```json fences and stray prose. */

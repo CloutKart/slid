@@ -67,6 +67,10 @@ Bob,Roe,Kite,CTO,`,
   check("stage funnel sums to total contacts", stageSum === an.totalContacts && an.totalContacts > 0);
   check("reply rates are in [0,1] per channel", an.byChannel.length > 0 && an.byChannel.every((c) => c.replyRate >= 0 && c.replyRate <= 1));
   check("median time-to-reply is null or a number", an.medianTimeToReplyHours === null || typeof an.medianTimeToReplyHours === "number");
+  check("win rate in [0,1]", an.winRate >= 0 && an.winRate <= 1);
+  check("live signals are non-negative numbers", [an.activePipeline, an.dueNow, an.unread, an.meetingsUpcoming, an.avgTouchesPerContact].every((n) => typeof n === "number" && n >= 0));
+  check("weekly activity has 8 buckets", Array.isArray(an.weekly) && an.weekly.length === 8);
+  check("topTags is an array of {tag,n}", Array.isArray(an.topTags) && an.topTags.every((t) => typeof t.tag === "string" && typeof t.n === "number"));
 
   console.log("search:");
   const t = await search(ALICE, A, "turnaround");
