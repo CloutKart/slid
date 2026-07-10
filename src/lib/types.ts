@@ -77,6 +77,14 @@ export type Task = {
   created_at: string;
 };
 
+/** A task joined to its contact, for the board-wide Tasks view. */
+export type OwnerTask = Task & {
+  contact_name: string;
+  contact_company: string | null;
+  stage: Stage;
+  channel: Channel;
+};
+
 export type ContactAI = {
   contact_id: string;
   intent: Intent | null;

@@ -8,6 +8,7 @@ import { bucketToday, isDueForFollowup, isSnoozed, todayCount, type TodayBuckets
 import { checkTemplated } from "@/lib/guardrail";
 import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
+import TasksView from "./tasks-view";
 import Palette from "./palette";
 import ImportModal from "./import-modal";
 import TemplatesModal from "./templates-modal";
@@ -122,7 +123,7 @@ export default function Board({
   const [overStage, setOverStage] = useState<Stage | null>(null);
   const [gmail, setGmail] = useState<GmailStatus | null>(null);
   const [gmailBusy, setGmailBusy] = useState(false);
-  const [view, setView] = useState<"board" | "today" | "stats">("board");
+  const [view, setView] = useState<"board" | "today" | "tasks" | "stats">("board");
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -339,6 +340,12 @@ export default function Board({
             onClick={() => setView("today")}
           >
             today{todayCount(today) > 0 ? ` · ${todayCount(today)}` : ""}
+          </button>
+          <button
+            className={view === "tasks" ? styles.viewActive : styles.viewBtn}
+            onClick={() => setView("tasks")}
+          >
+            tasks
           </button>
           <button
             className={view === "stats" ? styles.viewActive : styles.viewBtn}
@@ -582,6 +589,8 @@ export default function Board({
       </>
       ) : view === "today" ? (
         <TodayView buckets={today} canWrite={canWrite} now={now} onOpen={openCard} onSnooze={snooze} />
+      ) : view === "tasks" ? (
+        <TasksView owner={viewOwner} canWrite={canWrite} onOpen={openCard} />
       ) : (
         <AnalyticsView owner={viewOwner} />
       )}
@@ -635,6 +644,7 @@ export default function Board({
           commands={[
             { label: "board", run: () => setView("board") },
             { label: "today", run: () => setView("today") },
+            { label: "tasks", run: () => setView("tasks") },
             { label: "stats", run: () => setView("stats") },
             ...(canWrite
               ? [

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireSession, AuthError } from "@/lib/session";
-import { addTask, setTaskDone } from "@/lib/ai-store";
+import { addTask, listOwnerTasks, setTaskDone } from "@/lib/ai-store";
 
 function fail(err: unknown): NextResponse {
   if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
@@ -12,6 +12,19 @@ function fail(err: unknown): NextResponse {
 
 const addSchema = z.object({ contactId: z.uuid(), body: z.string().trim().min(1).max(2000) });
 const patchSchema = z.object({ taskId: z.uuid(), done: z.boolean() });
+
+// GET /api/tasks?owner=<id> -> every task on that board (own-or-founder read),
+// each joined to its contact for the board-wide Tasks view.
+export async function GET(req: Request): Promise<NextResponse> {
+  try {
+    const session = await requireSession();
+    const owner = z.uuid().parse(new URL(req.url).searchParams.get("owner"));
+    const tasks = await listOwnerTasks(session, owner);
+    return NextResponse.json({ tasks });
+  } catch (err) {
+    return fail(err);
+  }
+}
 
 export async function POST(req: Request): Promise<NextResponse> {
   try {

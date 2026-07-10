@@ -79,6 +79,16 @@ Bob,Roe,Kite,CTO,`,
   check("name search finds Lucas", byName.some((h) => h.name.includes("Lucas")));
   check("empty query returns nothing", (await search(ALICE, A, "   ")).length === 0);
 
+  console.log("tasks (board-wide):");
+  const { addTask, listOwnerTasks } = await import("@/lib/ai-store");
+  const taskBody = `Follow up on the deck ${Date.now()}`;
+  await addTask(ALICE, MARCUS, taskBody, "manual");
+  const ownerTasks = await listOwnerTasks(ALICE, A);
+  const mine = ownerTasks.find((t) => t.body === taskBody);
+  check("listOwnerTasks returns the task joined to its contact", !!mine && !!mine.contact_name && mine.contact_id === MARCUS);
+  check("open tasks sort before done", ownerTasks.every((t, i) => i === 0 || !(ownerTasks[i - 1].done && !t.done)));
+  check("a member cannot see another owner's tasks", (await listOwnerTasks(ALICE, FOUNDER.userId)).length === 0);
+
   console.log("templates:");
   const before = await listTemplates(ALICE);
   check("seeded templates load", before.length >= 2);

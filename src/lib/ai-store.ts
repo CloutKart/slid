@@ -1,6 +1,6 @@
 import { withUser } from "@/lib/db";
 import { identity, type AppSession } from "@/lib/session";
-import type { ContactAI, Draft, Intent, LeadContext, SchedulingProposal, Stage, Task, TriagePriority } from "@/lib/types";
+import type { ContactAI, Draft, Intent, LeadContext, OwnerTask, SchedulingProposal, Stage, Task, TriagePriority } from "@/lib/types";
 
 // Context assembly + persistence for the AI layer. Session-based (own-or-founder
 // reads, own-only writes via RLS). buildLeadContext gathers everything the model
@@ -134,6 +134,23 @@ export async function listTasks(session: AppSession, contactId: string): Promise
       `SELECT id, contact_id, owner_id, body, done, source, created_at
        FROM task WHERE contact_id = $1 ORDER BY done ASC, created_at ASC`,
       [contactId],
+    );
+    return res.rows;
+  });
+}
+
+/** Every task on `ownerId`'s board, joined to its contact (name + company) for
+ *  the board-wide Tasks view. RLS `task_read` is own-or-founder: a founder sees a
+ *  member's tasks; a member passing another owner's id gets none. Open first. */
+export async function listOwnerTasks(session: AppSession, ownerId: string): Promise<OwnerTask[]> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<OwnerTask>(
+      `SELECT t.id, t.contact_id, t.owner_id, t.body, t.done, t.source, t.created_at,
+              c.name AS contact_name, c.company AS contact_company, c.stage, c.channel
+       FROM task t JOIN contact c ON c.id = t.contact_id
+       WHERE t.owner_id = $1
+       ORDER BY t.done ASC, c.name ASC, t.created_at ASC`,
+      [ownerId],
     );
     return res.rows;
   });
