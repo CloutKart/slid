@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
 import { STAGES } from "@/lib/types";
 import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type NotificationItem, type TodayBuckets } from "@/lib/followup";
-import { subscribeToPush } from "./push-client";
+import { subscribeToPush, hasLocalPushSubscription } from "./push-client";
 import { checkTemplated } from "@/lib/guardrail";
 import { COMMAND_HELP, parseCommand } from "@/lib/journal-commands";
 import AIPanel from "./ai-panel";
@@ -176,6 +176,7 @@ export default function Board({
   const [showAgenda, setShowAgenda] = useState(false);
   const [ownerTasks, setOwnerTasks] = useState<OwnerTask[]>([]);
   const [pushState, setPushState] = useState<"unknown" | "off" | "on" | "unavailable">("unknown");
+  const [pushError, setPushError] = useState<string | null>(null);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [healthFilter, setHealthFilter] = useState<Health | null>(null);
 
@@ -356,24 +357,33 @@ export default function Board({
   useEffect(() => {
     if (!canWrite) return;
     let cancelled = false;
-    fetch("/api/push")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (cancelled || !d) return;
-        if (!d.enabled) return setPushState("unavailable");
-        const granted = typeof Notification !== "undefined" && Notification.permission === "granted";
-        setPushState(granted && d.subscriptions > 0 ? "on" : "off");
-      })
-      .catch(() => {});
+    (async () => {
+      const d = await fetch("/api/push").then((r) => (r.ok ? r.json() : null));
+      if (cancelled || !d) return;
+      if (!d.enabled) return setPushState("unavailable");
+      const granted = typeof Notification !== "undefined" && Notification.permission === "granted";
+      if (!granted) return setPushState("off");
+      const local = await hasLocalPushSubscription();
+      if (!cancelled) setPushState(local ? "on" : "off");
+    })().catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [canWrite]);
 
   async function enablePush() {
+    setPushError(null);
     const r = await subscribeToPush();
     setPushState(r.ok ? "on" : "off");
-    if (!r.ok && r.reason) console.warn("push:", r.reason);
+    if (!r.ok) setPushError(r.reason ?? "could not enable notifications");
+  }
+
+  async function testPush() {
+    setPushError(null);
+    const res = await fetch("/api/push/test", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) setPushError(data.error ?? "test push failed");
+    else if (data.sent === 0) setPushError("no devices registered — try enabling again");
   }
 
   // ---- Gmail connection status (own board only) ----
@@ -545,13 +555,23 @@ export default function Board({
                 {canWrite && pushState !== "unavailable" && (
                   <div className={styles.bellFoot}>
                     {pushState === "on" ? (
-                      <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
-                        browser notifications on ✓
-                      </span>
+                      <>
+                        <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                          browser notifications on ✓
+                        </span>
+                        <button className="btn" onClick={testPush} style={{ marginTop: 6 }}>
+                          send test notification
+                        </button>
+                      </>
                     ) : (
                       <button className="btn" onClick={enablePush}>
                         enable browser notifications
                       </button>
+                    )}
+                    {pushError && (
+                      <span className={styles.cardMeta} style={{ marginTop: 6, color: "var(--accent)" }}>
+                        {pushError}
+                      </span>
                     )}
                   </div>
                 )}
