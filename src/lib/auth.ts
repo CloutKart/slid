@@ -12,10 +12,12 @@ const allowedEmails = (process.env.ALLOWED_EMAILS || "")
   .split(",")
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
+const teamGating = process.env.TEAM_GATING === "true";
 
-/** Team gating: allow the Workspace domain OR an explicit allowlist entry. */
+/** Optional team gating — only when TEAM_GATING=true. Otherwise any Google account may sign in. */
 function isAllowed(email?: string | null): boolean {
   if (!email) return false;
+  if (!teamGating) return true;
   const e = email.toLowerCase();
   if (teamDomain && e.endsWith("@" + teamDomain)) return true;
   return allowedEmails.includes(e);

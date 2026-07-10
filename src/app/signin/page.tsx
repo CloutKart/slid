@@ -41,7 +41,7 @@ export default async function SignInPage() {
           </button>
         </form>
         <p style={{ color: "var(--fg-faint)", fontSize: 11, marginTop: 16 }}>
-          Team access only. Restricted to the CloutKart domain.
+          Sign in with any Google account.
         </p>
       </div>
     </main>
