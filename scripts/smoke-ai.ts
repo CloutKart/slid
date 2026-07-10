@@ -16,14 +16,19 @@ import type { AddressInfo } from "node:net";
 import {
   buildClassifyPrompt,
   buildDraftPrompt,
+  buildRefinePrompt,
   classifyReply,
   draftReplies,
   extractCommitments,
   generateDigest,
+  nlSearchFilter,
   parseClassify,
   parseDrafts,
   parseExtract,
   parseJson,
+  parseRefine,
+  parseSearchQuery,
+  refineDraft,
 } from "@/lib/ai";
 import type { LeadContext } from "@/lib/types";
 
@@ -68,8 +73,10 @@ function startStub(): Promise<{ server: Server; url: string }> {
         const system = body.messages.find((m) => m.role === "system")?.content ?? "";
         lastUserMessage = body.messages.find((m) => m.role === "user")?.content ?? "";
         let content = "{}";
-        if (system.includes("classify the intent")) content = '{"intent":"question","suggested_stage":"meeting","reason":"asked about turnaround"}';
-        else if (system.includes("draft reply options")) content = '```json\n{"drafts":[{"tone":"warm","text":"Hi Marcus — for a 6-asset batch we turn around in ~5 business days."},{"tone":"concise","text":"~5 business days for 6 assets, Marcus."}]}\n```';
+        if (system.includes("classify the intent")) content = '{"intent":"question","suggested_stage":"meeting","confidence":0.82,"reason":"asked about turnaround"}';
+        else if (system.includes("revise a SINGLE draft")) content = '{"draft":{"tone":"detailed","text":"Shorter, punchier version for Marcus.","confidence":0.77}}';
+        else if (system.includes("natural-language search")) content = '{"text":"pricing","repliedWithinDays":1}';
+        else if (system.includes("reply options")) content = '```json\n{"drafts":[{"tone":"warm","text":"Hi Marcus — for a 6-asset batch we turn around in ~5 business days.","confidence":0.9},{"tone":"concise","text":"~5 business days for 6 assets, Marcus."}]}\n```';
         else if (system.includes("extract concrete commitments")) content = '{"tasks":["Send turnaround timeline for a 6-asset batch"],"scheduling":{"title":"Call with Marcus","phrase":"Tuesday","datetime":"2026-07-14T15:00:00Z","ambiguous":false}}';
         else if (system.includes("one-line card digest")) content = '{"digest":"Interested — asked turnaround for a 6-asset batch"}';
         res.writeHead(200, { "content-type": "application/json" });
@@ -96,6 +103,19 @@ async function main() {
     parseExtract('{"tasks":[],"scheduling":{"title":"t","phrase":"soon","datetime":null}}').scheduling?.ambiguous === true,
   );
 
+  console.log("confidence + refine + NL search (pure):");
+  check("parseClassify reads confidence", parseClassify('{"intent":"interested","confidence":0.9}')?.confidence === 0.9);
+  check("parseClassify tolerates missing confidence", parseClassify('{"intent":"interested"}')?.confidence === null);
+  check("parseClassify rejects out-of-range confidence", parseClassify('{"intent":"interested","confidence":7}') === null);
+  check("parseDrafts carries per-draft confidence", parseDrafts('{"drafts":[{"tone":"warm","text":"hi","confidence":0.6}]}')[0]?.confidence === 0.6);
+  check("parseRefine returns one draft", parseRefine('{"draft":{"tone":"concise","text":"short","confidence":0.5}}')?.text === "short");
+  check("parseRefine null on malformed", parseRefine('{"drafts":[]}') === null);
+  check("parseSearchQuery maps fields", JSON.stringify(parseSearchQuery('{"text":"pricing","unread":true}')) === '{"text":"pricing","unread":true}');
+  check("parseSearchQuery null on empty filter", parseSearchQuery("{}") === null);
+  check("parseSearchQuery rejects a bad stage", parseSearchQuery('{"stage":"nope"}') === null);
+  const refinePrompt = buildRefinePrompt(MARCUS, "Old draft text", "make it shorter").map((m) => m.content).join("\n");
+  check("refine prompt carries the draft + instruction", refinePrompt.includes("Old draft text") && refinePrompt.includes("make it shorter"));
+
   console.log("per-lead prompt curation:");
   const draftPrompt = buildDraftPrompt(MARCUS).map((m) => m.content).join("\n");
   check("draft prompt names the lead + company", draftPrompt.includes("Marcus Cole") && draftPrompt.includes("Reels Co"));
@@ -113,9 +133,16 @@ async function main() {
   try {
     const cls = await classifyReply(MARCUS);
     check("classifyReply → question / meeting", cls?.intent === "question" && cls?.suggestedStage === "meeting");
+    check("classifyReply surfaces confidence", cls?.confidence === 0.82);
     const drafts = await draftReplies(MARCUS);
     check("draftReplies parses fenced JSON (2 tones)", drafts.length === 2 && drafts[0].tone === "warm");
+    check("draftReplies carries confidence", drafts[0].confidence === 0.9);
     check("the model received THIS lead's question", lastUserMessage.includes("6-asset batch"));
+    const refined = await refineDraft(MARCUS, "Old draft", "make it shorter");
+    check("refineDraft returns a single revised draft", refined?.text === "Shorter, punchier version for Marcus.");
+    check("refine request carried the instruction", lastUserMessage.includes("make it shorter"));
+    const filter = await nlSearchFilter("who replied yesterday about pricing?");
+    check("nlSearchFilter → structured filter", filter?.text === "pricing" && filter?.repliedWithinDays === 1);
     const ext = await extractCommitments(MARCUS);
     check("extractCommitments → task + concrete meeting", ext.tasks.length === 1 && ext.scheduling?.ambiguous === false);
     const digest = await generateDigest(MARCUS);

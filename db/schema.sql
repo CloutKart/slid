@@ -268,3 +268,11 @@ DROP POLICY IF EXISTS template_write ON template;
 CREATE POLICY template_write ON template FOR ALL
   USING (owner_id = app_current_user_id())
   WITH CHECK (owner_id = app_current_user_id());
+
+-- ===========================================================================
+-- Phase 7 (v1.5) — additive, idempotent.
+--   contact_ai.confidence : the model's self-reported confidence (0-1) for the
+--   latest classification, surfaced in the UI as a "double-check me" cue. Each
+--   draft carries its own confidence inside the existing `drafts` jsonb.
+-- ===========================================================================
+ALTER TABLE contact_ai ADD COLUMN IF NOT EXISTS confidence real;

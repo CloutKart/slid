@@ -78,9 +78,10 @@ export async function getContactAI(session: AppSession, contactId: string): Prom
       brief: string | null;
       proposed_meeting: SchedulingProposal;
       triage: TriagePriority | null;
+      confidence: number | null;
       updated_at: string;
     }>(
-      `SELECT contact_id, intent, suggested_stage, drafts, brief, proposed_meeting, triage, updated_at
+      `SELECT contact_id, intent, suggested_stage, drafts, brief, proposed_meeting, triage, confidence, updated_at
        FROM contact_ai WHERE contact_id = $1`,
       [contactId],
     );
@@ -97,6 +98,7 @@ export type ContactAIPatch = {
   brief?: string;
   proposedMeeting?: SchedulingProposal;
   triage?: TriagePriority;
+  confidence?: number | null;
 };
 
 /** Upsert AI state for a contact. Only provided fields change (COALESCE keeps
@@ -104,8 +106,8 @@ export type ContactAIPatch = {
 export async function upsertContactAI(session: AppSession, contactId: string, p: ContactAIPatch): Promise<void> {
   await withUser(identity(session), async (client) => {
     await client.query(
-      `INSERT INTO contact_ai (contact_id, owner_id, intent, suggested_stage, drafts, brief, proposed_meeting, triage, updated_at)
-       VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '[]'::jsonb), $6, $7::jsonb, $8, now())
+      `INSERT INTO contact_ai (contact_id, owner_id, intent, suggested_stage, drafts, brief, proposed_meeting, triage, confidence, updated_at)
+       VALUES ($1, $2, $3, $4, COALESCE($5::jsonb, '[]'::jsonb), $6, $7::jsonb, $8, $9, now())
        ON CONFLICT (contact_id) DO UPDATE SET
          intent           = COALESCE(EXCLUDED.intent, contact_ai.intent),
          suggested_stage  = COALESCE(EXCLUDED.suggested_stage, contact_ai.suggested_stage),
@@ -113,6 +115,7 @@ export async function upsertContactAI(session: AppSession, contactId: string, p:
          brief            = COALESCE(EXCLUDED.brief, contact_ai.brief),
          proposed_meeting = CASE WHEN $7 IS NULL THEN contact_ai.proposed_meeting ELSE EXCLUDED.proposed_meeting END,
          triage           = COALESCE(EXCLUDED.triage, contact_ai.triage),
+         confidence       = COALESCE(EXCLUDED.confidence, contact_ai.confidence),
          updated_at       = now()`,
       [
         contactId,
@@ -123,6 +126,7 @@ export async function upsertContactAI(session: AppSession, contactId: string, p:
         p.brief ?? null,
         p.proposedMeeting ? JSON.stringify(p.proposedMeeting) : null,
         p.triage ?? null,
+        p.confidence ?? null,
       ],
     );
   });

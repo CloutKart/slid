@@ -39,6 +39,7 @@ export default function AIPanel({
   const [calError, setCalError] = useState<string | null>(null);
   const [tone, setTone] = useState<DraftTone | null>(null);
   const [draftText, setDraftText] = useState("");
+  const [refineInput, setRefineInput] = useState("");
   const [newTask, setNewTask] = useState("");
   const [notes, setNotes] = useState("");
   const [copied, setCopied] = useState(false);
@@ -78,7 +79,12 @@ export default function AIPanel({
           setDraftText(d.drafts[0].text);
         }
       } else if (action === "classify" && d.classify) {
-        setAi((a) => ({ ...(a ?? emptyAI(contact.id)), intent: d.classify.intent, suggested_stage: d.classify.suggestedStage }));
+        setAi((a) => ({
+          ...(a ?? emptyAI(contact.id)),
+          intent: d.classify.intent,
+          suggested_stage: d.classify.suggestedStage,
+          confidence: d.classify.confidence ?? null,
+        }));
         setDismissMove(false);
       } else if (action === "extract") {
         // tasks were created server-side; re-fetch
@@ -89,6 +95,30 @@ export default function AIPanel({
         setAi((a) => ({ ...(a ?? emptyAI(contact.id)), brief: d.brief }));
       } else if (action === "digest" && d.digest) {
         onContactUpdate({ ...contact, digest: d.digest });
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Tweak the current draft by instruction ("shorter", "mention pricing") rather
+   *  than regenerating from scratch — keeps the tone tab you're editing. */
+  async function refine() {
+    if (!refineInput.trim() || !draftText.trim()) return;
+    setBusy("refine");
+    try {
+      const d = await post({
+        action: "refine",
+        contactId: contact.id,
+        draft: draftText,
+        instruction: refineInput.trim(),
+        ...(tone ? { tone } : {}),
+      });
+      if (d?.draft) {
+        setDraftText(d.draft.text);
+        setTone(d.draft.tone);
+        if (d.drafts) setAi((a) => ({ ...(a ?? emptyAI(contact.id)), drafts: d.drafts }));
+        setRefineInput("");
       }
     } finally {
       setBusy(null);
@@ -168,8 +198,16 @@ export default function AIPanel({
 
   return (
     <div className={styles.ai}>
-      <p className="eyebrow" style={{ marginBottom: 8 }}>
-        ai · inbound{ai?.intent ? ` · ${ai.intent.replace("_", " ")}` : ""}
+      <p className="eyebrow" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+        <span>ai · inbound{ai?.intent ? ` · ${ai.intent.replace("_", " ")}` : ""}</span>
+        {ai?.confidence != null && (
+          <span
+            className={ai.confidence < 0.5 ? styles.chipAccent : styles.chip}
+            title={ai.confidence < 0.5 ? "Low confidence — double-check this" : "Model confidence"}
+          >
+            {Math.round(ai.confidence * 100)}% sure
+          </span>
+        )}
       </p>
 
       {!enabled && (
@@ -232,12 +270,33 @@ export default function AIPanel({
                   setTone(d.tone);
                   setDraftText(d.text);
                 }}
+                title={d.confidence != null ? `${Math.round(d.confidence * 100)}% confidence` : undefined}
               >
                 {d.tone}
+                {d.confidence != null && (
+                  <span style={{ marginLeft: 5, opacity: d.confidence < 0.5 ? 1 : 0.55 }}>
+                    {Math.round(d.confidence * 100)}%
+                  </span>
+                )}
               </button>
             ))}
           </div>
           <textarea className="input" rows={5} value={draftText} onChange={(e) => setDraftText(e.target.value)} />
+          {canWrite && enabled && (
+            <div className={styles.actionRow} style={{ marginTop: 6 }}>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 0 }}
+                placeholder="refine: “shorter”, “mention pricing”…"
+                value={refineInput}
+                onChange={(e) => setRefineInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && refine()}
+              />
+              <button className="btn" disabled={!refineInput.trim() || busy === "refine"} onClick={refine}>
+                {busy === "refine" ? "…" : "refine"}
+              </button>
+            </div>
+          )}
           <div className={styles.actionRow} style={{ marginTop: 6 }}>
             <button
               className="btn"
@@ -373,6 +432,7 @@ function emptyAI(contactId: string): ContactAI {
     brief: null,
     proposed_meeting: null,
     triage: null,
+    confidence: null,
     updated_at: null,
   };
 }

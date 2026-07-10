@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { STAGES, type Draft, type Intent, type LeadContext, type SchedulingProposal, type Stage, type TriagePriority } from "@/lib/types";
+import { STAGES, type Draft, type Intent, type LeadContext, type SchedulingProposal, type SearchFilter, type Stage, type TriagePriority } from "@/lib/types";
 
 // Groq inference over the OpenAI-compatible chat API. Hand-rolled with fetch to
 // keep deps small. INBOUND ONLY: this layer reads, classifies, drafts, and
@@ -146,7 +146,7 @@ export function buildClassifyPrompt(ctx: LeadContext): Msg[] {
       role: "system",
       content:
         "You classify the intent of an inbound reply in a sales-outreach thread and suggest (never apply) a pipeline stage. " +
-        `Reply as JSON: {"intent": one of ["interested","question","objection","not_now","auto_reply"], "suggested_stage": one of [${STAGES.map((s) => `"${s}"`).join(",")}] or null, "reason": short string}. ` +
+        `Reply as JSON: {"intent": one of ["interested","question","objection","not_now","auto_reply"], "suggested_stage": one of [${STAGES.map((s) => `"${s}"`).join(",")}] or null, "confidence": a number 0-1 for how sure you are, "reason": short string}. ` +
         GROUNDING,
     },
     {
@@ -168,7 +168,7 @@ export function buildDraftPrompt(ctx: LeadContext): Msg[] {
         "- carry things forward with a clear, low-friction next step;\n" +
         "- sound natural and mirror the sender's own voice from their past replies when provided.\n" +
         "Make each draft genuinely useful and complete — well-developed prose, not a skeleton. Differentiate the tones: 'warm' = friendly and relational, two or three short paragraphs; 'detailed' = thorough and specific, covering the nuances; 'concise' = crisp but still a complete, self-contained reply. " +
-        'Reply as JSON: {"drafts": [{"tone": one of ["warm","concise","detailed"], "text": string}]}. Provide all three tones. ' +
+        'Reply as JSON: {"drafts": [{"tone": one of ["warm","concise","detailed"], "text": string, "confidence": a number 0-1 for how well this reply fits}]}. Provide all three tones. ' +
         GROUNDING,
     },
     {
@@ -178,6 +178,37 @@ export function buildDraftPrompt(ctx: LeadContext): Msg[] {
         `Thread + notes:\n${threadText(ctx)}\n\n` +
         `The user's past replies that landed well (mirror this voice):\n${ctx.pastGoodReplies.map((r) => `- ${r}`).join("\n") || "(none provided)"}`,
     },
+  ];
+}
+
+export function buildRefinePrompt(ctx: LeadContext, current: string, instruction: string): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You revise a SINGLE draft reply per the user's instruction. Change only what the instruction asks; keep it personalized to THIS lead and grounded in the thread. " +
+        'Reply as JSON: {"draft": {"tone": one of ["warm","concise","detailed"], "text": string, "confidence": a number 0-1}}. ' +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content:
+        `${leadHeader(ctx)}\n\nCurrent draft:\n${current}\n\nInstruction: ${instruction}\n\n` +
+        `Their latest reply:\n${ctx.latestReply ?? "(none)"}\n\nThread + notes:\n${threadText(ctx)}`,
+    },
+  ];
+}
+
+export function buildSearchQueryPrompt(q: string, currentDate: string): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You convert a natural-language search over a sales-outreach board into a JSON filter. " +
+        `Fields (ALL optional): {"text": free-text keywords to match names/companies/notes, "stage": one of [${STAGES.map((s) => `"${s}"`).join(",")}], "channel": one of ["email","linkedin"], "unread": boolean, "repliedWithinDays": integer, "tag": string}. ` +
+        "Resolve relative dates against Today. Include ONLY fields the query clearly implies; omit the rest. Return {} if nothing maps.",
+    },
+    { role: "user", content: `Today: ${currentDate}\nQuery: ${q}` },
   ];
 }
 
@@ -264,20 +295,35 @@ const stageEnum = z.enum(STAGES as [Stage, ...Stage[]]);
 const classifySchema = z.object({
   intent: z.enum(["interested", "question", "objection", "not_now", "auto_reply"]),
   suggested_stage: stageEnum.nullable().optional(),
+  confidence: z.number().min(0).max(1).optional(),
   reason: z.string().optional(),
 });
-export function parseClassify(content: string): { intent: Intent; suggestedStage: Stage | null; reason: string } | null {
+export function parseClassify(content: string): { intent: Intent; suggestedStage: Stage | null; confidence: number | null; reason: string } | null {
   const p = classifySchema.safeParse(parseJson(content));
   if (!p.success) return null;
-  return { intent: p.data.intent, suggestedStage: p.data.suggested_stage ?? null, reason: p.data.reason ?? "" };
+  return {
+    intent: p.data.intent,
+    suggestedStage: p.data.suggested_stage ?? null,
+    confidence: p.data.confidence ?? null,
+    reason: p.data.reason ?? "",
+  };
 }
 
-const draftsSchema = z.object({
-  drafts: z.array(z.object({ tone: z.enum(["warm", "concise", "detailed"]), text: z.string().min(1) })).min(1),
+const draftSchema = z.object({
+  tone: z.enum(["warm", "concise", "detailed"]),
+  text: z.string().min(1),
+  confidence: z.number().min(0).max(1).optional(),
 });
+const draftsSchema = z.object({ drafts: z.array(draftSchema).min(1) });
 export function parseDrafts(content: string): Draft[] {
   const p = draftsSchema.safeParse(parseJson(content));
   return p.success ? p.data.drafts : [];
+}
+
+const refineSchema = z.object({ draft: draftSchema });
+export function parseRefine(content: string): Draft | null {
+  const p = refineSchema.safeParse(parseJson(content));
+  return p.success ? p.data.draft : null;
 }
 
 const schedulingSchema = z
@@ -331,10 +377,35 @@ export function parseMeetingNotes(content: string): { summary: string; tasks: st
   };
 }
 
+const searchFilterSchema = z.object({
+  text: z.string().optional(),
+  stage: stageEnum.optional(),
+  channel: z.enum(["email", "linkedin"]).optional(),
+  unread: z.boolean().optional(),
+  repliedWithinDays: z.number().int().min(0).max(3650).optional(),
+  tag: z.string().optional(),
+});
+/** Parse a model response into a structured search filter, or null when nothing
+ *  maps (caller falls back to plain keyword search). */
+export function parseSearchQuery(content: string): SearchFilter | null {
+  const p = searchFilterSchema.safeParse(parseJson(content));
+  if (!p.success) return null;
+  const f: SearchFilter = p.data;
+  return Object.values(f).some((v) => v !== undefined && v !== "") ? f : null;
+}
+
 // ---- High-level calls -----------------------------------------------------
 
 export async function classifyReply(ctx: LeadContext) {
   return parseClassify(await groqChat(buildClassifyPrompt(ctx), { json: true }));
+}
+export async function refineDraft(ctx: LeadContext, current: string, instruction: string): Promise<Draft | null> {
+  return parseRefine(await groqChat(buildRefinePrompt(ctx, current, instruction), { json: true, temperature: 0.5 }));
+}
+/** Map a natural-language query to a structured board filter (null on no match). */
+export async function nlSearchFilter(q: string): Promise<SearchFilter | null> {
+  const today = new Date().toISOString().slice(0, 10);
+  return parseSearchQuery(await groqChat(buildSearchQueryPrompt(q, today), { json: true }));
 }
 export async function draftReplies(ctx: LeadContext): Promise<Draft[]> {
   return parseDrafts(await groqChat(buildDraftPrompt(ctx), { json: true, temperature: 0.6 }));

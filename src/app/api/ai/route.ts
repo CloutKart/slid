@@ -8,6 +8,7 @@ import {
   extractCommitments,
   generateBrief,
   generateDigest,
+  refineDraft,
   structureMeetingNotes,
   triageReply,
 } from "@/lib/ai";
@@ -47,9 +48,12 @@ export async function GET(req: Request): Promise<NextResponse> {
 }
 
 const postSchema = z.object({
-  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes"]),
+  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine"]),
   contactId: z.uuid(),
   notes: z.string().max(8000).optional(),
+  draft: z.string().max(8000).optional(),
+  instruction: z.string().max(500).optional(),
+  tone: z.enum(["warm", "concise", "detailed"]).optional(),
 });
 
 export async function POST(req: Request): Promise<NextResponse> {
@@ -69,13 +73,29 @@ export async function POST(req: Request): Promise<NextResponse> {
     switch (input.action) {
       case "classify": {
         const r = await classifyReply(ctx);
-        if (r) await upsertContactAI(session, input.contactId, { intent: r.intent, suggestedStage: r.suggestedStage });
+        if (r) await upsertContactAI(session, input.contactId, { intent: r.intent, suggestedStage: r.suggestedStage, confidence: r.confidence });
         return NextResponse.json({ classify: r });
       }
       case "draft": {
         const drafts = await draftReplies(ctx);
         await upsertContactAI(session, input.contactId, { drafts });
         return NextResponse.json({ drafts });
+      }
+      case "refine": {
+        if (!input.draft?.trim() || !input.instruction?.trim()) {
+          return NextResponse.json({ error: "invalid" }, { status: 400 });
+        }
+        const refined = await refineDraft(ctx, input.draft.trim(), input.instruction.trim());
+        if (!refined) return NextResponse.json({ error: "parse_failed" }, { status: 502 });
+        // Keep the edited tab stable: force the caller's tone, then replace that
+        // tone's draft in place (or append if it's new).
+        const draft = input.tone ? { ...refined, tone: input.tone } : refined;
+        const existing = (await getContactAI(session, input.contactId))?.drafts ?? [];
+        const drafts = existing.some((d) => d.tone === draft.tone)
+          ? existing.map((d) => (d.tone === draft.tone ? draft : d))
+          : [...existing, draft];
+        await upsertContactAI(session, input.contactId, { drafts });
+        return NextResponse.json({ draft, drafts });
       }
       case "extract": {
         const { tasks, scheduling } = await extractCommitments(ctx);

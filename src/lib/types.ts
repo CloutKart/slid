@@ -55,7 +55,7 @@ export type NewContact = {
 
 export type Intent = "interested" | "question" | "objection" | "not_now" | "auto_reply";
 export type DraftTone = "warm" | "concise" | "detailed";
-export type Draft = { tone: DraftTone; text: string };
+export type Draft = { tone: DraftTone; text: string; confidence?: number };
 export type TriagePriority = "needs_reply" | "quick_ack" | "ignore";
 
 /** A parsed scheduling commitment the user confirms before it's written to the
@@ -93,7 +93,18 @@ export type ContactAI = {
   brief: string | null;
   proposed_meeting: SchedulingProposal;
   triage: TriagePriority | null;
+  confidence: number | null; // model's self-reported confidence (0-1) for the classification
   updated_at: string | null;
+};
+
+/** Structured filter parsed from a natural-language search query (lib/ai.ts). */
+export type SearchFilter = {
+  text?: string;
+  stage?: Stage;
+  channel?: Channel;
+  unread?: boolean;
+  repliedWithinDays?: number;
+  tag?: string;
 };
 
 // ---- Phase 6 (Supporting) ----
