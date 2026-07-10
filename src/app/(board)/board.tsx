@@ -4,11 +4,12 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, Stage, TeamMember } from "@/lib/types";
 import { STAGES } from "@/lib/types";
-import { bucketToday, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type TodayBuckets } from "@/lib/followup";
+import { bucketToday, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type TodayBuckets } from "@/lib/followup";
 import { checkTemplated } from "@/lib/guardrail";
 import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
 import TasksView from "./tasks-view";
+import { CalendarAgenda, CalendarPicker } from "./calendar-popup";
 import Palette from "./palette";
 import ImportModal from "./import-modal";
 import TemplatesModal from "./templates-modal";
@@ -138,6 +139,7 @@ export default function Board({
   const [showCapture, setShowCapture] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showAgenda, setShowAgenda] = useState(false);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [healthFilter, setHealthFilter] = useState<Health | null>(null);
 
@@ -466,6 +468,10 @@ export default function Board({
             )}
           </div>
 
+          <button className="btn" onClick={() => setShowAgenda(true)} title="Meetings calendar">
+            calendar
+          </button>
+
           <button className="btn" onClick={() => setShowPalette(true)} title="Search (⌘K)">
             search ⌘K
           </button>
@@ -660,6 +666,10 @@ export default function Board({
         />
       )}
 
+      {showAgenda && (
+        <CalendarAgenda contacts={contacts} onClose={() => setShowAgenda(false)} onOpen={openCard} />
+      )}
+
       {showCapture && <CaptureModal onClose={() => setShowCapture(false)} />}
 
       {showImport && (
@@ -809,7 +819,7 @@ function CardExpand({
 }) {
   const [events, setEvents] = useState<JournalEvent[]>([]);
   const [draft, setDraft] = useState("");
-  const [meetingInput, setMeetingInput] = useState("");
+  const [showPicker, setShowPicker] = useState(false);
   const [tagInput, setTagInput] = useState("");
   const [showTemplates, setShowTemplates] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -950,6 +960,28 @@ function CardExpand({
             )}
           </div>
 
+          {contact.next_meeting_at && (
+            <div className={styles.meetingStrip}>
+              <span className="eyebrow" style={{ marginBottom: 0 }}>
+                meeting prep
+              </span>
+              <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                {new Date(contact.next_meeting_at).toLocaleString()}
+              </span>
+              <span className={styles.countdown}>{countdownTo(contact.next_meeting_at, now)}</span>
+              {contact.next_meeting_link && (
+                <a
+                  className="btn btn--primary"
+                  href={contact.next_meeting_link}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  join
+                </a>
+              )}
+            </div>
+          )}
+
           <AIPanel
             contact={contact}
             canWrite={canWrite}
@@ -1041,19 +1073,8 @@ function CardExpand({
 
             <div className={styles.followupRow}>
               <span className={styles.followupLabel}>meeting</span>
-              <input
-                className="input"
-                type="datetime-local"
-                style={{ flex: 1, minWidth: 0 }}
-                value={meetingInput}
-                onChange={(e) => setMeetingInput(e.target.value)}
-              />
-              <button
-                className="btn"
-                disabled={!meetingInput}
-                onClick={() => onScheduleMeeting(contact.id, new Date(meetingInput))}
-              >
-                set
+              <button className="btn" onClick={() => setShowPicker(true)}>
+                {contact.next_meeting_at ? "reschedule" : "set a time"}
               </button>
               {contact.next_meeting_at && (
                 <button className="btn" onClick={() => onScheduleMeeting(contact.id, null)}>
@@ -1061,15 +1082,21 @@ function CardExpand({
                 </button>
               )}
             </div>
-            {contact.next_meeting_at && (
-              <span className={styles.cardMeta}>
-                next meeting: {new Date(contact.next_meeting_at).toLocaleString()}
-              </span>
-            )}
           </div>
         )}
         </div>
       </div>
+      {showPicker && (
+        <CalendarPicker
+          initial={contact.next_meeting_at ? new Date(contact.next_meeting_at) : null}
+          title={`meeting with ${contact.name}`}
+          onCancel={() => setShowPicker(false)}
+          onConfirm={(d) => {
+            onScheduleMeeting(contact.id, d);
+            setShowPicker(false);
+          }}
+        />
+      )}
       {showTemplates && (
         <TemplatesModal
           onClose={() => setShowTemplates(false)}
@@ -1266,7 +1293,7 @@ function TodayView({
         onOpen={onOpen}
         meta={(c) =>
           c.next_meeting_at
-            ? `meeting ${new Date(c.next_meeting_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+            ? `${new Date(c.next_meeting_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${countdownTo(c.next_meeting_at, now)}`
             : ""
         }
       />

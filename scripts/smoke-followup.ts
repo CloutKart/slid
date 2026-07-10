@@ -62,6 +62,7 @@ function contact(over: Partial<Contact>): Contact {
     linkedin_url: null,
     snooze_until: null,
     next_meeting_at: null,
+    next_meeting_link: null,
     tags: [],
     ...over,
   };

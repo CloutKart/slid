@@ -2,7 +2,7 @@ import { pool, withUser } from "@/lib/db";
 import { identity, type AppSession } from "@/lib/session";
 import type { Contact, EventKind, JournalEvent, NewContact, Stage, TeamMember } from "@/lib/types";
 
-const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, tags`;
+const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, next_meeting_link, tags`;
 
 /** Contacts for `ownerId`. RLS permits a founder to read any owner; a member
  *  passing another owner's id simply gets zero rows. */
@@ -148,17 +148,27 @@ export async function unsnoozeCard(session: AppSession, contactId: string): Prom
   });
 }
 
-/** Set (or clear, with null) an upcoming meeting time; logs a meeting event. */
+/** Set (or clear, with null) an upcoming meeting time; logs a meeting event.
+ *  `link` is the one-click join URL from "add to calendar". Omit it to leave any
+ *  existing link untouched (e.g. a manual time tweak); clearing the meeting
+ *  clears the link too. */
 export async function scheduleMeeting(
   session: AppSession,
   contactId: string,
   at: Date | null,
+  link?: string | null,
 ): Promise<Contact | null> {
   return withUser(identity(session), async (client) => {
     const res = await client.query<Contact>(
-      `UPDATE contact SET next_meeting_at = $2, last_activity_at = now()
+      `UPDATE contact
+       SET next_meeting_at = $2,
+           next_meeting_link = CASE
+             WHEN $2::timestamptz IS NULL THEN NULL
+             WHEN $3::text IS NOT NULL THEN $3
+             ELSE next_meeting_link END,
+           last_activity_at = now()
        WHERE id = $1 RETURNING ${CONTACT_COLS}`,
-      [contactId, at ? at.toISOString() : null],
+      [contactId, at ? at.toISOString() : null, link ?? null],
     );
     if (res.rowCount === 0) return null;
     if (at) {

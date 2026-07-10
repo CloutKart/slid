@@ -24,6 +24,7 @@ export type Contact = {
   linkedin_url: string | null;
   snooze_until: string | null;
   next_meeting_at: string | null;
+  next_meeting_link: string | null; // one-click join (Google Meet), set by "add to calendar"
   tags: string[];
   // Joined from contact_ai for the board/Today (optional — absent on some queries).
   triage?: TriagePriority | null;

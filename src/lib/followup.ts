@@ -24,6 +24,18 @@ export function isSnoozed(c: Contact, now: number): boolean {
   return !!c.snooze_until && new Date(c.snooze_until).getTime() > now;
 }
 
+/** Human countdown to an upcoming time: "in 40m" / "in 2h" / "in 3d" / "now"
+ *  (and "42m ago" once it's passed). */
+export function countdownTo(iso: string, now: number): string {
+  const ms = new Date(iso).getTime() - now;
+  const abs = Math.abs(ms);
+  const mins = Math.round(abs / 60_000);
+  if (mins < 2) return "now";
+  const label =
+    mins < 60 ? `${mins}m` : abs < 86_400_000 ? `${Math.round(abs / 3_600_000)}h` : `${Math.round(abs / 86_400_000)}d`;
+  return ms > 0 ? `in ${label}` : `${label} ago`;
+}
+
 export function isMeetingToday(c: Contact, now: number): boolean {
   if (!c.next_meeting_at) return false;
   const t = new Date(c.next_meeting_at).getTime();

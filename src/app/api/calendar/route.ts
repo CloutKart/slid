@@ -53,7 +53,8 @@ export async function POST(req: Request): Promise<NextResponse> {
       description: input.description,
       attendeeEmail: input.attendeeEmail ?? null,
     });
-    const contact = await scheduleMeeting(session, input.contactId, start);
+    // Prefer the Meet room; fall back to the event page so "join" always works.
+    const contact = await scheduleMeeting(session, input.contactId, start, event.hangoutLink ?? event.htmlLink);
     return NextResponse.json({ event, contact });
   } catch (err) {
     if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });

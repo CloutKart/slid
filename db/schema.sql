@@ -271,8 +271,12 @@ CREATE POLICY template_write ON template FOR ALL
 
 -- ===========================================================================
 -- Phase 7 (v1.5) — additive, idempotent.
---   contact_ai.confidence : the model's self-reported confidence (0-1) for the
---   latest classification, surfaced in the UI as a "double-check me" cue. Each
---   draft carries its own confidence inside the existing `drafts` jsonb.
+--   contact_ai.confidence   : the model's self-reported confidence (0-1) for the
+--     latest classification, surfaced in the UI as a "double-check me" cue. Each
+--     draft carries its own confidence inside the existing `drafts` jsonb.
+--   contact.next_meeting_link : one-click join URL for the upcoming meeting
+--     (Google Meet `hangoutLink`, else the event's `htmlLink`). Set only by the
+--     "add to calendar" flow; cleared when the meeting is cleared.
 -- ===========================================================================
 ALTER TABLE contact_ai ADD COLUMN IF NOT EXISTS confidence real;
+ALTER TABLE contact    ADD COLUMN IF NOT EXISTS next_meeting_link text;

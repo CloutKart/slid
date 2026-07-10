@@ -47,9 +47,10 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ **Pre-meeting brief**; **triage** (needs-reply / quick-ack / ignore)
 - ✅ **Structure call notes** → clean journal summary + follow-ups
 - ✅ Per-contact **AI memory** (persisted classification, drafts, brief, proposal, triage)
-- 🧪 **Draft refinement** (tweak a draft by instruction instead of full regenerate)
-- 🧪 **Confidence indicators** on classification + drafts
-- 🧪 **Natural-language search** ("replied yesterday", "waiting on pricing")
+- ✅ **Draft refinement** — tweak a draft by instruction ("shorter", "mention pricing"),
+  replacing only the tone tab you're editing, instead of regenerating from scratch
+- ✅ **Confidence indicators** on the classification and each draft; below 50% renders in the
+  accent color as a "double-check me" cue
 
 ## Gmail integration
 - ✅ Google OAuth with `gmail.readonly` + `calendar.events` scopes; **encrypted** token storage
@@ -64,6 +65,13 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 ## Calendar
 - ✅ Create a real **Google Calendar event** from an AI scheduling proposal ("add to calendar")
 - ✅ Accepts date-only or full datetime; sets the card's next meeting; surfaces Google errors
+- ✅ **Custom calendar picker** — bespoke, terminal-styled month grid + time presets, replacing
+  the native `datetime-local` everywhere (card scheduling and the AI's ambiguous-time flow)
+- ✅ **Calendar agenda popup** — a header `calendar` button opens a month overview that dots
+  every day with a meeting and lists that day's meetings; click one to open the card
+- ✅ **Google Meet link** minted per event → one-click **join** button on the card and in Today
+- ✅ **Countdown** ("in 2h", "in 3d") on Today's meeting rows and the card's meeting-prep strip
+- ✅ **Meeting prep** — the pre-meeting brief + open commitments surface together on the card
 
 ## LinkedIn
 - ✅ Passive-capture browser extension (per-user ingest token) journals messages you send/
@@ -73,6 +81,9 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 ## Search & command palette
 - ✅ **⌘K command palette** — jump to views, new outreach, import; keyboard-first
 - ✅ Full-text search across contacts (name/company/role/digest/tags) + journal bodies
+- ✅ **Natural-language search** ("replied yesterday", "unread linkedin leads") — keyword runs
+  first so single-term lookups stay instant; only a zero-hit multi-word phrase spends an AI
+  call to parse a structured filter, and any AI failure falls back to keyword
 
 ## Analytics (Stats view)
 - ✅ KPIs: contacts, active pipeline, reply rate, win rate, median time-to-reply, due now,

@@ -15,7 +15,7 @@ export type CalendarEventInput = {
 export async function createCalendarEvent(
   refreshToken: string,
   input: CalendarEventInput,
-): Promise<{ id: string; htmlLink: string }> {
+): Promise<{ id: string; htmlLink: string; hangoutLink: string | null }> {
   const accessToken = await refreshAccessToken(refreshToken);
   const start = new Date(input.startISO);
   const end = new Date(start.getTime() + (input.durationMinutes ?? 30) * 60_000);
@@ -24,11 +24,18 @@ export async function createCalendarEvent(
     description: input.description,
     start: { dateTime: start.toISOString() },
     end: { dateTime: end.toISOString() },
+    // Ask Google to mint a Meet room so the card gets a one-click join link.
+    conferenceData: {
+      createRequest: {
+        requestId: `slid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        conferenceSolutionKey: { type: "hangoutsMeet" },
+      },
+    },
   };
   if (input.attendeeEmail) body.attendees = [{ email: input.attendeeEmail }];
 
   const res = await fetch(
-    "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none",
+    "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none&conferenceDataVersion=1",
     {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
@@ -36,6 +43,6 @@ export async function createCalendarEvent(
     },
   );
   if (!res.ok) throw new Error(`calendar insert ${res.status}: ${await res.text()}`);
-  const json = (await res.json()) as { id: string; htmlLink: string };
-  return { id: json.id, htmlLink: json.htmlLink };
+  const json = (await res.json()) as { id: string; htmlLink: string; hangoutLink?: string };
+  return { id: json.id, htmlLink: json.htmlLink, hangoutLink: json.hangoutLink ?? null };
 }

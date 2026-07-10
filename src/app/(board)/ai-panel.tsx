@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Contact, ContactAI, Draft, DraftTone, Stage, Task } from "@/lib/types";
+import { CalendarPicker } from "./calendar-popup";
 import styles from "./board.module.css";
 
 const STAGE_LABEL: Record<Stage, string> = {
@@ -44,7 +45,7 @@ export default function AIPanel({
   const [notes, setNotes] = useState("");
   const [copied, setCopied] = useState(false);
   const [dismissMove, setDismissMove] = useState(false);
-  const [meetingTime, setMeetingTime] = useState("");
+  const [showPicker, setShowPicker] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -336,13 +337,22 @@ export default function AIPanel({
           ) : (
             <div className={styles.actionRow} style={{ marginTop: 6 }}>
               <span className={styles.cardMeta}>ambiguous — pick a time</span>
-              <input className="input" type="datetime-local" style={{ flex: 1, minWidth: 0 }} value={meetingTime} onChange={(e) => setMeetingTime(e.target.value)} />
               {canWrite && (
-                <button className="btn btn--primary" disabled={!meetingTime || busy === "calendar"} onClick={() => addToCalendar(new Date(meetingTime).toISOString())}>
-                  add
+                <button className="btn btn--primary" disabled={busy === "calendar"} onClick={() => setShowPicker(true)}>
+                  {busy === "calendar" ? "…" : "pick a time"}
                 </button>
               )}
             </div>
+          )}
+          {showPicker && (
+            <CalendarPicker
+              title={`meeting with ${contact.name}`}
+              onCancel={() => setShowPicker(false)}
+              onConfirm={(d) => {
+                setShowPicker(false);
+                addToCalendar(d.toISOString());
+              }}
+            />
           )}
           {calError && (
             <div className={styles.chipAccent} style={{ marginTop: 6, display: "block", padding: "4px 6px" }}>

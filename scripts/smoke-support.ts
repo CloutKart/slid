@@ -56,7 +56,8 @@ Bob,Roe,Kite,CTO,`,
     id: crypto.randomUUID(), owner_id: "o", name: "X", company: null, role_title: null,
     channel: "email", stage: "queued", digest: null, unread: false,
     last_activity_at: new Date(now).toISOString(), email: null, gmail_thread_id: null,
-    linkedin_url: null, snooze_until: null, next_meeting_at: null, tags: [], ...over,
+    linkedin_url: null, snooze_until: null, next_meeting_at: null, next_meeting_link: null,
+    tags: [], ...over,
   });
   check("unread → active", relationshipHealth(mk({ unread: true }), now) === "active");
   check("won → active", relationshipHealth(mk({ stage: "won" }), now) === "active");

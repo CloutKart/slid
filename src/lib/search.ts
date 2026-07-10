@@ -2,7 +2,7 @@ import { withUser } from "@/lib/db";
 import { identity, type AppSession } from "@/lib/session";
 import type { SearchFilter, SearchHit } from "@/lib/types";
 
-const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, tags`;
+const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, next_meeting_link, tags`;
 
 /** Full-text-ish search across a board: contact fields, tags, and journal bodies.
  *  Returns matching contacts with the most recent matching journal snippet. */

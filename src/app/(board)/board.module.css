@@ -541,6 +541,127 @@
   border-radius: 50%;
   flex: none;
 }
+
+/* ---- Calendar (picker + agenda popups) ---- */
+.calWrap {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.calPopup {
+  width: min(360px, 100%);
+  max-height: 90dvh;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  padding: 16px;
+}
+.calHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.calMonth { font-size: 13px; letter-spacing: -0.01em; }
+.calNav {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--fg-dim);
+  cursor: pointer;
+  width: 26px;
+  height: 26px;
+  line-height: 1;
+}
+.calNav:hover { border-color: var(--accent); color: var(--accent); }
+.calGrid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.calWeekday {
+  text-align: center;
+  font-size: 10px;
+  color: var(--fg-faint);
+  padding-bottom: 4px;
+}
+.calDay {
+  position: relative;
+  aspect-ratio: 1;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+}
+.calDay:hover { border-color: var(--border); color: var(--fg); }
+.calDayToday { color: var(--fg); border-color: var(--border); }
+.calDaySel { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.calDot {
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.calTimeRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.calAgenda {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.calAgendaRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  cursor: pointer;
+  color: inherit;
+}
+.calAgendaRow:hover { border-color: var(--accent); }
+.calAgendaTime { font-size: 11px; color: var(--accent); flex: none; }
+
+/* ---- Meeting prep strip + countdown ---- */
+.meetingStrip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  padding: 10px 12px;
+  margin-bottom: 18px;
+}
+.countdown {
+  font-size: 11px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 .cardTags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
 .cardTag {
   display: inline-flex;
