@@ -239,22 +239,28 @@
   background: rgba(0, 0, 0, 0.5);
   z-index: 50;
 }
-.drawer {
+/* Expanded card: the clicked tile grows into a large centered card. */
+.cardExpandWrap {
   position: fixed;
-  top: 0;
-  right: 0;
-  height: 100dvh;
-  width: min(440px, 100%);
-  background: var(--panel);
-  border-left: 1px solid var(--border);
+  inset: 0;
   z-index: 60;
   display: flex;
-  flex-direction: column;
-  animation: slideIn 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
 }
-@keyframes slideIn {
-  from { transform: translateX(24px); opacity: 0; }
-  to { transform: translateX(0); opacity: 1; }
+.cardExpand {
+  width: min(720px, 100%);
+  max-height: min(880px, 92dvh);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform-origin: top left;
+  will-change: transform, opacity;
 }
 .drawerHead {
   padding: 18px 20px 14px;

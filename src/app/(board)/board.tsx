@@ -117,6 +117,7 @@ export default function Board({
   const router = useRouter();
   const [contacts, setContacts] = useState<Contact[]>(initialContacts);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [openRect, setOpenRect] = useState<DOMRect | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [showBell, setShowBell] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -224,8 +225,11 @@ export default function Board({
     );
   const setContactTags = (id: string, tags: string[]) => applyPatch(id, { action: "tags", tags }, { tags });
 
-  async function openCard(id: string) {
+  // `rect` (the clicked tile's bounds) lets the expanded card grow out of it.
+  // Openers without a tile (bell, palette, today/tasks rows) pass none → a plain pop.
+  async function openCard(id: string, rect?: DOMRect) {
     setOpenId(id);
+    setOpenRect(rect ?? null);
     setShowBell(false);
     const c = contacts.find((x) => x.id === id);
     if (c?.unread && canWrite) {
@@ -545,7 +549,7 @@ export default function Board({
                       setDraggingId(null);
                       setOverStage(null);
                     }}
-                    onClick={() => openCard(c.id)}
+                    onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
                     className={[
                       styles.card,
                       canWrite ? styles.cardDrag : "",
@@ -596,11 +600,15 @@ export default function Board({
       )}
 
       {openContact && (
-        <Drawer
+        <CardExpand
           contact={openContact}
           canWrite={canWrite}
           now={now}
-          onClose={() => setOpenId(null)}
+          originRect={openRect}
+          onClose={() => {
+            setOpenId(null);
+            setOpenRect(null);
+          }}
           onAdvance={() => advance(openContact.id)}
           onEvent={upsertContact}
           onAcceptStage={(stage) => moveStage(openContact.id, stage)}
@@ -735,12 +743,16 @@ function CaptureModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-/* ---------------- Drawer ---------------- */
+/* ---------------- Expanded card ---------------- */
 
-function Drawer({
+// The card the user clicked grows into a large centered card holding everything
+// (digest, AI panel, journal, actions) — instead of a side drawer. When opened
+// from a board tile we FLIP-expand from that tile's rect; otherwise a plain pop.
+function CardExpand({
   contact,
   canWrite,
   now,
+  originRect,
   onClose,
   onAdvance,
   onEvent,
@@ -754,6 +766,7 @@ function Drawer({
   contact: Contact;
   canWrite: boolean;
   now: number;
+  originRect: DOMRect | null;
   onClose: () => void;
   onAdvance: () => void;
   onEvent: (c: Contact) => void;
@@ -772,6 +785,30 @@ function Drawer({
   const [busy, setBusy] = useState(false);
   const snoozedUntil = isSnoozed(contact, now) ? contact.snooze_until : null;
   const draftWarning = draft.trim().length > 20 ? checkTemplated(draft) : null;
+
+  // Grow the card out of the tile that was clicked (FLIP): start scaled+shifted
+  // to the tile's rect, animate to its natural centered size. Plain fade/scale
+  // when there's no origin tile or motion is reduced.
+  const cardRef = useRef<HTMLDivElement>(null);
+  const reduceMotion = usePrefersReducedMotion();
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el || reduceMotion) return;
+    const target = el.getBoundingClientRect();
+    const from = originRect
+      ? {
+          transform: `translate(${originRect.left - target.left}px, ${originRect.top - target.top}px) scale(${Math.max(
+            0.05,
+            originRect.width / target.width,
+          )}, ${Math.max(0.05, originRect.height / target.height)})`,
+          opacity: 0.35,
+        }
+      : { transform: "scale(0.96)", opacity: 0 };
+    el.animate([from, { transform: "none", opacity: 1 }], {
+      duration: originRect ? 260 : 150,
+      easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+    });
+  }, [originRect, reduceMotion]);
 
   useEffect(() => {
     let active = true;
@@ -828,7 +865,8 @@ function Drawer({
   return (
     <>
       <div className={styles.overlay} onClick={onClose} />
-      <aside className={styles.drawer}>
+      <div className={styles.cardExpandWrap} onClick={onClose}>
+        <div className={styles.cardExpand} ref={cardRef} onClick={(e) => e.stopPropagation()}>
         <div className={styles.drawerHead}>
           <button className={styles.drawerClose} onClick={onClose} aria-label="Close">
             ✕
@@ -995,7 +1033,8 @@ function Drawer({
             )}
           </div>
         )}
-      </aside>
+        </div>
+      </div>
       {showTemplates && (
         <TemplatesModal
           onClose={() => setShowTemplates(false)}
