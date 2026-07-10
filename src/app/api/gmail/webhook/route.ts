@@ -53,7 +53,7 @@ async function processNotification(note: GmailNotification): Promise<void> {
       senderEmail: msg.fromEmail!,
       threadId: msg.threadId,
       messageId: msg.id,
-      snippet: msg.snippet,
+      snippet: msg.body || msg.snippet,
       subject: msg.subject,
     });
     if (result.matched && !result.duplicate && result.contactId) matched.add(result.contactId);

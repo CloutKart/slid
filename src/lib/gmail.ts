@@ -34,6 +34,9 @@ export type ParsedMessage = {
   fromEmail: string | null;
   subject: string | null;
   snippet: string;
+  /** The reply's actual text: text/plain body, quoted history stripped, entities
+   *  decoded. Falls back to the (decoded) snippet when no body part is present. */
+  body: string;
   labelIds: string[];
 };
 
@@ -50,6 +53,90 @@ export function isInboundReply(msg: ParsedMessage, mailbox: string): boolean {
   if (msg.labelIds.includes("SENT") || msg.labelIds.includes("DRAFT")) return false;
   if (!msg.fromEmail) return false;
   return msg.fromEmail !== mailbox.toLowerCase();
+}
+
+// ---- Reply body extraction (pure) -----------------------------------------
+// Gmail's `snippet` is a short, HTML-escaped preview — it truncates mid-sentence
+// and shows raw entities (&#39;, &quot;, …). For the journal + AI we want the
+// real message text, so we walk the MIME payload for the text/plain part, drop
+// the quoted history, and decode entities.
+
+function codePoint(n: number): string {
+  try {
+    return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Decode HTML/XML character entities (numeric, hex, and the common named ones).
+ *  Numeric passes run first so "&amp;#39;" stays a literal "&#39;". */
+export function decodeEntities(s: string): string {
+  return s
+    .replace(/&#(\d+);/g, (_, d) => codePoint(Number(d)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => codePoint(parseInt(h, 16)))
+    .replace(/&nbsp;/g, " ")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+type MessagePart = { mimeType?: string; body?: { data?: string }; parts?: MessagePart[] };
+
+function b64urlDecode(data: string): string {
+  return Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+}
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+}
+
+function findMimePart(part: MessagePart, mime: string): string | null {
+  if (part.mimeType === mime && part.body?.data) return b64urlDecode(part.body.data);
+  for (const p of part.parts ?? []) {
+    const found = findMimePart(p, mime);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Best plaintext for a payload: prefer text/plain, else tag-stripped text/html,
+ *  else the single-part body. Empty string when nothing decodable is present. */
+export function extractBody(payload: MessagePart): string {
+  const plain = findMimePart(payload, "text/plain");
+  if (plain) return plain;
+  const html = findMimePart(payload, "text/html");
+  if (html) return stripHtml(html);
+  if (payload.body?.data) return b64urlDecode(payload.body.data);
+  return "";
+}
+
+/** Drop the quoted history from a reply — keep only what the sender just wrote. */
+export function stripQuotedReply(text: string): string {
+  const kept: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*On .+wrote:\s*$/.test(line)) break; // Gmail: "On <date> <name> wrote:"
+    if (/^\s*-{2,}\s*Original Message\s*-{2,}/i.test(line)) break; // Outlook
+    if (/^\s*>/.test(line)) continue; // quoted line
+    kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+/** Full pipeline: strip quotes, decode entities, tidy whitespace, cap length. */
+export function cleanBody(raw: string): string {
+  return decodeEntities(stripQuotedReply(raw))
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 4000);
 }
 
 // ---- Network calls --------------------------------------------------------
@@ -85,7 +172,8 @@ async function gapi<T>(accessToken: string, path: string, init?: RequestInit): P
     },
   });
   if (!res.ok) {
-    const err = new Error(`gmail ${path} -> ${res.status}`);
+    const body = await res.text();
+    const err = new Error(`gmail ${path} -> ${res.status}: ${body.slice(0, 300)}`);
     (err as Error & { status?: number }).status = res.status;
     throw err;
   }
@@ -99,7 +187,7 @@ export async function watchMailbox(
 ): Promise<{ historyId: string; expiration: string }> {
   return gapi(accessToken, "/watch", {
     method: "POST",
-    body: JSON.stringify({ topicName, labelIds: ["INBOX"], labelFilterBehavior: "include" }),
+    body: JSON.stringify({ topicName, labelIds: ["INBOX"], labelFilterAction: "include" }),
   });
 }
 
@@ -135,29 +223,31 @@ export async function listAddedMessages(
   return out.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
 }
 
-/** Fetch header metadata + snippet for one message (no body scraping). */
+/** Fetch one message's headers + real body text. Reads the caller's OWN inbound
+ *  mail (their reply) to journal what was said — no sending, no automation. */
 export async function getMessage(accessToken: string, id: string): Promise<ParsedMessage> {
   type MsgResp = {
     id: string;
     threadId: string;
     snippet?: string;
     labelIds?: string[];
-    payload?: { headers?: { name: string; value: string }[] };
+    payload?: { headers?: { name: string; value: string }[] } & MessagePart;
   };
-  const q = new URLSearchParams({ format: "metadata" });
-  for (const h of ["From", "Subject", "In-Reply-To", "References"]) q.append("metadataHeaders", h);
-  const json = await gapi<MsgResp>(accessToken, `/messages/${id}?${q.toString()}`);
+  const json = await gapi<MsgResp>(accessToken, `/messages/${id}?format=full`);
   const headers = json.payload?.headers ?? [];
   const header = (name: string) =>
     headers.find((h) => h.name.toLowerCase() === name)?.value ?? null;
   const from = header("from");
+  const snippet = decodeEntities(json.snippet ?? "");
+  const body = json.payload ? cleanBody(extractBody(json.payload)) : "";
   return {
     id: json.id,
     threadId: json.threadId,
     from,
     fromEmail: parseEmail(from),
     subject: header("subject"),
-    snippet: json.snippet ?? "",
+    snippet,
+    body: body || snippet,
     labelIds: json.labelIds ?? [],
   };
 }

@@ -36,6 +36,7 @@ export default function AIPanel({
   const [tasks, setTasks] = useState<Task[]>([]);
   const [enabled, setEnabled] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [calError, setCalError] = useState<string | null>(null);
   const [tone, setTone] = useState<DraftTone | null>(null);
   const [draftText, setDraftText] = useState("");
   const [newTask, setNewTask] = useState("");
@@ -119,6 +120,7 @@ export default function AIPanel({
 
   async function addToCalendar(startISO: string) {
     setBusy("calendar");
+    setCalError(null);
     try {
       const res = await fetch("/api/calendar", {
         method: "POST",
@@ -135,6 +137,9 @@ export default function AIPanel({
         const { contact: updated } = await res.json();
         if (updated) onContactUpdate(updated);
         setAi((a) => (a ? { ...a, proposed_meeting: null } : a));
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setCalError(String(d.detail || d.error || `failed (${res.status})`).slice(0, 200));
       }
     } finally {
       setBusy(null);
@@ -278,6 +283,11 @@ export default function AIPanel({
                   add
                 </button>
               )}
+            </div>
+          )}
+          {calError && (
+            <div className={styles.chipAccent} style={{ marginTop: 6, display: "block", padding: "4px 6px" }}>
+              {calError}
             </div>
           )}
         </div>

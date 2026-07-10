@@ -10,7 +10,16 @@
  * Run AFTER npm run db:apply.
  */
 import { decryptToken, encryptToken } from "@/lib/crypto";
-import { decodePubSub, isInboundReply, parseEmail, type ParsedMessage } from "@/lib/gmail";
+import {
+  cleanBody,
+  decodeEntities,
+  decodePubSub,
+  extractBody,
+  isInboundReply,
+  parseEmail,
+  stripQuotedReply,
+  type ParsedMessage,
+} from "@/lib/gmail";
 import {
   applyInboundReply,
   getEmailAccount,
@@ -45,10 +54,13 @@ function makeMsg(over: Partial<ParsedMessage>): ParsedMessage {
     fromEmail: "lucas@nordicstudio.co",
     subject: "Re: intro",
     snippet: "Sounds great, what's turnaround?",
+    body: "Sounds great, what's turnaround?",
     labelIds: ["INBOX"],
     ...over,
   };
 }
+
+const b64url = (s: string) => Buffer.from(s, "utf8").toString("base64url");
 
 async function main() {
   console.log("crypto roundtrip:");
@@ -68,6 +80,31 @@ async function main() {
   check("inbound reply detected", isInboundReply(makeMsg({}), "alice@cloutkart.com"));
   check("own SENT message ignored", !isInboundReply(makeMsg({ labelIds: ["SENT"] }), "alice@cloutkart.com"));
   check("message from self ignored", !isInboundReply(makeMsg({ fromEmail: "alice@cloutkart.com" }), "alice@cloutkart.com"));
+
+  console.log("reply body extraction (entities + truncation fix):");
+  check(
+    "decodeEntities handles numeric + named",
+    decodeEntities("you&#39;re &amp; we&#39;d &quot;in&quot;") === `you're & we'd "in"`,
+  );
+  check(
+    "stripQuotedReply drops the quoted history",
+    stripQuotedReply("New message.\nOn Tue, Jul 8 2026 at 9am Bob <b@x.co> wrote:\n> old text") === "New message.",
+  );
+  check(
+    "extractBody prefers text/plain",
+    extractBody({
+      mimeType: "multipart/alternative",
+      parts: [
+        { mimeType: "text/html", body: { data: b64url("<p>hi</p>") } },
+        { mimeType: "text/plain", body: { data: b64url("hi there") } },
+      ],
+    }) === "hi there",
+  );
+  check(
+    "cleanBody decodes + de-quotes a real reply",
+    cleanBody("Hi Shivam, could you send three more &#39;concepts&#39;?\nOn Thu Jul 10 Shivam wrote:\n> original") ===
+      "Hi Shivam, could you send three more 'concepts'?",
+  );
 
   console.log("email-account (tokens encrypted at rest):");
   await saveEmailAccount(ALICE_IDN, {

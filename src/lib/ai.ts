@@ -161,8 +161,14 @@ export function buildDraftPrompt(ctx: LeadContext): Msg[] {
     {
       role: "system",
       content:
-        "You draft reply options for the human to edit and send (you never send). Each draft must be personalized to THIS lead and directly address any concrete question they asked. Match the sender's voice from their past replies when provided. " +
-        'Reply as JSON: {"drafts": [{"tone": one of ["warm","concise","detailed"], "text": string}]}. Provide 2-3 drafts. ' +
+        "You write reply options a busy founder can edit and send (you never send). Write like a thoughtful human who has read the whole thread — never a template. Each draft must:\n" +
+        "- open by acknowledging their specific message/ask in their own terms;\n" +
+        "- answer every concrete question or request they raised;\n" +
+        "- weave in relevant context from the thread (the original hook, their company/role, what was already discussed) so it reads as written for THEM;\n" +
+        "- carry things forward with a clear, low-friction next step;\n" +
+        "- sound natural and mirror the sender's own voice from their past replies when provided.\n" +
+        "Make each draft genuinely useful and complete — well-developed prose, not a skeleton. Differentiate the tones: 'warm' = friendly and relational, two or three short paragraphs; 'detailed' = thorough and specific, covering the nuances; 'concise' = crisp but still a complete, self-contained reply. " +
+        'Reply as JSON: {"drafts": [{"tone": one of ["warm","concise","detailed"], "text": string}]}. Provide all three tones. ' +
         GROUNDING,
     },
     {
