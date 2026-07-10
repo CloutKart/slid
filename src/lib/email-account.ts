@@ -1,5 +1,6 @@
 import { pool, withUser, type Identity } from "@/lib/db";
 import { decryptToken, encryptToken } from "@/lib/crypto";
+import { refreshAccessToken, watchMailbox } from "@/lib/gmail";
 
 // Email-account + inbound-reply data layer. Deliberately takes a plain Identity
 // (not AppSession) so lib/auth.ts can call saveEmailAccount() without importing
@@ -89,6 +90,36 @@ export async function clearWatch(id: Identity): Promise<void> {
       id.userId,
     ]);
   });
+}
+
+export type RenewResult = { email: string; ok: boolean; expiration?: string | null; error?: string };
+
+/** Re-register the Gmail watch for every connected mailbox. Watches expire in
+ *  ≤7 days, so a daily cron calls this to keep push delivery alive. Each account
+ *  is isolated (one failure never aborts the rest). No user session exists here,
+ *  so we enumerate owners via app_user (not RLS-scoped) and act as each owner —
+ *  the same pattern the webhook uses. Mirrors the manual POST /api/gmail flow. */
+export async function renewAllWatches(
+  topic: string,
+): Promise<{ total: number; renewed: number; failed: number; results: RenewResult[] }> {
+  const users = await pool().query<{ id: string }>(`SELECT id FROM app_user`);
+  const results: RenewResult[] = [];
+  for (const u of users.rows) {
+    const id: Identity = { userId: u.id, role: "member" };
+    const account = await getEmailAccount(id).catch(() => null);
+    if (!account?.refreshToken) continue; // not connected — skip
+    try {
+      const accessToken = await refreshAccessToken(account.refreshToken);
+      const result = await watchMailbox(accessToken, topic);
+      const expiration = result.expiration ? new Date(Number(result.expiration)).toISOString() : null;
+      await setWatchState(id, { historyId: result.historyId, watchExpiration: expiration });
+      results.push({ email: account.email, ok: true, expiration });
+    } catch (err) {
+      results.push({ email: account.email, ok: false, error: err instanceof Error ? err.message : "unknown" });
+    }
+  }
+  const renewed = results.filter((r) => r.ok).length;
+  return { total: results.length, renewed, failed: results.length - renewed, results };
 }
 
 /** Resolve a mailbox address to its owner via app_user (NOT RLS-scoped, so the
