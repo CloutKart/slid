@@ -75,6 +75,7 @@ export type Task = {
   body: string;
   done: boolean;
   source: "manual" | "ai";
+  due_at: string | null; // a "promise" deadline; past-due + open = overdue
   created_at: string;
 };
 

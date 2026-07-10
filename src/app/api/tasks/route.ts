@@ -10,8 +10,20 @@ function fail(err: unknown): NextResponse {
   return NextResponse.json({ error: "server_error" }, { status: 500 });
 }
 
-const addSchema = z.object({ contactId: z.uuid(), body: z.string().trim().min(1).max(2000) });
+const addSchema = z.object({
+  contactId: z.uuid(),
+  body: z.string().trim().min(1).max(2000),
+  dueAt: z.string().trim().min(1).max(40).nullish(), // date or datetime; a "promise" deadline
+});
 const patchSchema = z.object({ taskId: z.uuid(), done: z.boolean() });
+
+/** Accept "YYYY-MM-DD" (defaults to 17:00 local) or a full ISO datetime. */
+function parseDue(s: string | null | undefined): Date | null {
+  if (!s) return null;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(s);
+  const d = new Date(dateOnly ? `${s}T17:00:00` : s);
+  return isNaN(d.getTime()) ? null : d;
+}
 
 // GET /api/tasks?owner=<id> -> every task on that board (own-or-founder read),
 // each joined to its contact for the board-wide Tasks view.
@@ -30,7 +42,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
     const input = addSchema.parse(await req.json());
-    const task = await addTask(session, input.contactId, input.body, "manual");
+    const task = await addTask(session, input.contactId, input.body, "manual", parseDue(input.dueAt));
     return task
       ? NextResponse.json({ task }, { status: 201 })
       : NextResponse.json({ error: "not_writable" }, { status: 404 });

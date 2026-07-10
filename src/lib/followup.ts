@@ -1,4 +1,4 @@
-import type { Contact, Stage } from "@/lib/types";
+import type { Contact, OwnerTask, Stage } from "@/lib/types";
 
 // Pure follow-up logic — no server imports, safe on the client. The board and
 // the Today view derive their buckets/flags from these so "due" means the same
@@ -114,4 +114,66 @@ export function bucketToday(contacts: Contact[], now: number): TodayBuckets {
 
 export function todayCount(b: TodayBuckets): number {
   return b.replies.length + b.quickAck.length + b.meetings.length + b.due.length + b.quiet.length;
+}
+
+// ---- Notifications --------------------------------------------------------
+// Only genuinely time-sensitive things reach the bell: a reply landed, a meeting
+// is imminent, or a promise you made is past its due date. Pure so the bell,
+// tests, and any future push digest all agree on what "actionable" means.
+
+export const MEETING_SOON_MS = 24 * 60 * 60 * 1000;
+
+export type NotificationItem = {
+  kind: "reply" | "meeting" | "promise";
+  contactId: string;
+  title: string; // who
+  detail: string; // what / when
+  at: number; // sort key (ms): soonest meeting, most-overdue promise first
+};
+
+export function buildNotifications(
+  contacts: Contact[],
+  tasks: OwnerTask[],
+  now: number,
+): { replies: NotificationItem[]; meetings: NotificationItem[]; promises: NotificationItem[]; total: number } {
+  const byId = new Map(contacts.map((c) => [c.id, c]));
+
+  const replies: NotificationItem[] = contacts
+    .filter((c) => c.unread)
+    .map((c) => ({
+      kind: "reply" as const,
+      contactId: c.id,
+      title: c.name,
+      detail: c.digest?.trim() || "replied",
+      at: new Date(c.last_activity_at).getTime(),
+    }))
+    .sort((a, b) => b.at - a.at);
+
+  const meetings: NotificationItem[] = contacts
+    .filter((c) => {
+      if (!c.next_meeting_at || isSnoozed(c, now)) return false;
+      const t = new Date(c.next_meeting_at).getTime();
+      return t >= now && t - now <= MEETING_SOON_MS;
+    })
+    .map((c) => ({
+      kind: "meeting" as const,
+      contactId: c.id,
+      title: c.name,
+      detail: countdownTo(c.next_meeting_at!, now),
+      at: new Date(c.next_meeting_at!).getTime(),
+    }))
+    .sort((a, b) => a.at - b.at);
+
+  const promises: NotificationItem[] = tasks
+    .filter((t) => !t.done && t.due_at && new Date(t.due_at).getTime() < now)
+    .map((t) => ({
+      kind: "promise" as const,
+      contactId: t.contact_id,
+      title: byId.get(t.contact_id)?.name ?? t.contact_name,
+      detail: t.body,
+      at: new Date(t.due_at!).getTime(),
+    }))
+    .sort((a, b) => a.at - b.at); // most overdue first
+
+  return { replies, meetings, promises, total: replies.length + meetings.length + promises.length };
 }

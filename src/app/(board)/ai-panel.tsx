@@ -42,6 +42,7 @@ export default function AIPanel({
   const [draftText, setDraftText] = useState("");
   const [refineInput, setRefineInput] = useState("");
   const [newTask, setNewTask] = useState("");
+  const [newDue, setNewDue] = useState("");
   const [notes, setNotes] = useState("");
   const [copied, setCopied] = useState(false);
   const [dismissMove, setDismissMove] = useState(false);
@@ -140,12 +141,13 @@ export default function AIPanel({
     const res = await fetch("/api/tasks", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ contactId: contact.id, body: newTask.trim() }),
+      body: JSON.stringify({ contactId: contact.id, body: newTask.trim(), dueAt: newDue || null }),
     });
     if (res.ok) {
       const { task } = await res.json();
       setTasks((ts) => [...ts, task]);
       setNewTask("");
+      setNewDue("");
     }
   }
 
@@ -368,23 +370,40 @@ export default function AIPanel({
           tasks
         </p>
         {tasks.length === 0 && <div className={styles.cardMeta}>No open commitments.</div>}
-        {tasks.map((t) => (
-          <label key={t.id} className={styles.taskRow}>
-            <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggleTask(t)} />
-            <span style={{ textDecoration: t.done ? "line-through" : "none", opacity: t.done ? 0.5 : 1 }}>
-              {t.body}
-            </span>
-            {t.source === "ai" && <span className={styles.aiTag}>ai</span>}
-          </label>
-        ))}
+        {tasks.map((t) => {
+          const overdue = !t.done && !!t.due_at && new Date(t.due_at).getTime() < Date.now();
+          return (
+            <label key={t.id} className={styles.taskRow}>
+              <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggleTask(t)} />
+              <span style={{ textDecoration: t.done ? "line-through" : "none", opacity: t.done ? 0.5 : 1 }}>
+                {t.body}
+              </span>
+              {t.due_at && (
+                <span className={overdue ? styles.chipAccent : styles.chip} title={new Date(t.due_at).toLocaleString()}>
+                  {overdue ? "overdue" : `due ${new Date(t.due_at).toLocaleDateString()}`}
+                </span>
+              )}
+              {t.source === "ai" && <span className={styles.aiTag}>ai</span>}
+            </label>
+          );
+        })}
         {canWrite && (
           <div className={styles.actionRow} style={{ marginTop: 6 }}>
             <input
               className="input"
+              style={{ flex: 1, minWidth: 0 }}
               placeholder="Add a task…"
               value={newTask}
               onChange={(e) => setNewTask(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && addManualTask()}
+            />
+            <input
+              className="input"
+              type="date"
+              style={{ flex: "none", width: 140 }}
+              title="Optional due date (a promise)"
+              value={newDue}
+              onChange={(e) => setNewDue(e.target.value)}
             />
             <button className="btn" onClick={addManualTask}>
               add

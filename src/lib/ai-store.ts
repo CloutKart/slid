@@ -135,8 +135,8 @@ export async function upsertContactAI(session: AppSession, contactId: string, p:
 export async function listTasks(session: AppSession, contactId: string): Promise<Task[]> {
   return withUser(identity(session), async (client) => {
     const res = await client.query<Task>(
-      `SELECT id, contact_id, owner_id, body, done, source, created_at
-       FROM task WHERE contact_id = $1 ORDER BY done ASC, created_at ASC`,
+      `SELECT id, contact_id, owner_id, body, done, source, due_at, created_at
+       FROM task WHERE contact_id = $1 ORDER BY done ASC, due_at ASC NULLS LAST, created_at ASC`,
       [contactId],
     );
     return res.rows;
@@ -149,11 +149,11 @@ export async function listTasks(session: AppSession, contactId: string): Promise
 export async function listOwnerTasks(session: AppSession, ownerId: string): Promise<OwnerTask[]> {
   return withUser(identity(session), async (client) => {
     const res = await client.query<OwnerTask>(
-      `SELECT t.id, t.contact_id, t.owner_id, t.body, t.done, t.source, t.created_at,
+      `SELECT t.id, t.contact_id, t.owner_id, t.body, t.done, t.source, t.due_at, t.created_at,
               c.name AS contact_name, c.company AS contact_company, c.stage, c.channel
        FROM task t JOIN contact c ON c.id = t.contact_id
        WHERE t.owner_id = $1
-       ORDER BY t.done ASC, c.name ASC, t.created_at ASC`,
+       ORDER BY t.done ASC, t.due_at ASC NULLS LAST, c.name ASC, t.created_at ASC`,
       [ownerId],
     );
     return res.rows;
@@ -165,6 +165,7 @@ export async function addTask(
   contactId: string,
   body: string,
   source: "manual" | "ai" = "manual",
+  dueAt?: Date | null,
 ): Promise<Task | null> {
   return withUser(identity(session), async (client) => {
     // Ownership gate: a writeable UPDATE first so a non-owner can't attach tasks.
@@ -174,9 +175,9 @@ export async function addTask(
     ]);
     if (owned.rowCount === 0) return null;
     const res = await client.query<Task>(
-      `INSERT INTO task (contact_id, owner_id, body, source) VALUES ($1, $2, $3, $4)
-       RETURNING id, contact_id, owner_id, body, done, source, created_at`,
-      [contactId, session.userId, body, source],
+      `INSERT INTO task (contact_id, owner_id, body, source, due_at) VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, contact_id, owner_id, body, done, source, due_at, created_at`,
+      [contactId, session.userId, body, source, dueAt ? dueAt.toISOString() : null],
     );
     return res.rows[0];
   });
@@ -186,7 +187,7 @@ export async function setTaskDone(session: AppSession, taskId: string, done: boo
   return withUser(identity(session), async (client) => {
     const res = await client.query<Task>(
       `UPDATE task SET done = $2 WHERE id = $1
-       RETURNING id, contact_id, owner_id, body, done, source, created_at`,
+       RETURNING id, contact_id, owner_id, body, done, source, due_at, created_at`,
       [taskId, done],
     );
     return res.rows[0] ?? null;

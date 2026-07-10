@@ -105,10 +105,21 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ **Postgres Row-Level Security** (FORCE) — own-only writes, own-or-founder reads, enforced
   via transaction-scoped identity (`withUser`); email tokens are owner-only, never founder-readable
 
+## Notifications
+- ✅ **Grouped bell** — only genuinely time-sensitive things: **new replies**, **meetings
+  within 24h** (snoozed and past ones excluded), and **overdue promises**; badge = total
+- ✅ **Promises** — commitments can carry a `due_at`; past-due + open shows an `overdue` chip
+  on the card and in the Tasks tab
+- ✅ **Browser push notifications** (Web Push + VAPID + service worker) — a new inbound reply
+  pushes to every device you've enabled, even with the tab closed; click opens the board.
+  Dead endpoints (`404`/`410`) are pruned automatically. Fully optional: with no VAPID keys
+  it's simply off and the in-app bell still works. Push endpoints are **own-only** at the RLS
+  level — a founder can never read a teammate's devices.
+
 ## Design & UX
 - ✅ Terminal aesthetic: monospace, burnt-coral accent, hairline borders, calm motion
 - ✅ **Theme-aware** custom scrollbars; `prefers-reduced-motion` respected
-- ✅ Notification **bell** for unread replies; **snooze tray**
+- ✅ **Snooze tray**; expanding card; ⌘K palette
 
 ---
 

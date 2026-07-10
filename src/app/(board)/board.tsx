@@ -2,9 +2,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import type { Contact, JournalEvent, Stage, TeamMember } from "@/lib/types";
+import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
 import { STAGES } from "@/lib/types";
-import { bucketToday, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type TodayBuckets } from "@/lib/followup";
+import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type NotificationItem, type TodayBuckets } from "@/lib/followup";
+import { subscribeToPush } from "./push-client";
 import { checkTemplated } from "@/lib/guardrail";
 import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
@@ -140,12 +141,14 @@ export default function Board({
   const [showImport, setShowImport] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [showAgenda, setShowAgenda] = useState(false);
+  const [ownerTasks, setOwnerTasks] = useState<OwnerTask[]>([]);
+  const [pushState, setPushState] = useState<"unknown" | "off" | "on" | "unavailable">("unknown");
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [healthFilter, setHealthFilter] = useState<Health | null>(null);
 
   const canWrite = viewOwner === session.userId;
-  const unread = contacts.filter((c) => c.unread);
   const now = useNow();
+  const notif = buildNotifications(contacts, ownerTasks, now);
   const snoozed = contacts.filter((c) => isSnoozed(c, now));
   const today = bucketToday(contacts, now);
   const allTags = [...new Set(contacts.flatMap((c) => c.tags ?? []))].sort();
@@ -291,6 +294,55 @@ export default function Board({
       window.removeEventListener("focus", refresh);
     };
   }, [canWrite, viewOwner]);
+
+  // ---- Owner's tasks: power the bell's "overdue promises" group ----
+  useEffect(() => {
+    if (!canWrite) {
+      setOwnerTasks([]);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      fetch(`/api/tasks?owner=${viewOwner}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!cancelled && d) setOwnerTasks(d.tasks ?? []);
+        })
+        .catch(() => {});
+    };
+    load();
+    const iv = setInterval(load, 60_000);
+    window.addEventListener("focus", load);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+      window.removeEventListener("focus", load);
+    };
+  }, [canWrite, viewOwner]);
+
+  // ---- Web Push availability + whether this browser is subscribed ----
+  useEffect(() => {
+    if (!canWrite) return;
+    let cancelled = false;
+    fetch("/api/push")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d) return;
+        if (!d.enabled) return setPushState("unavailable");
+        const granted = typeof Notification !== "undefined" && Notification.permission === "granted";
+        setPushState(granted && d.subscriptions > 0 ? "on" : "off");
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canWrite]);
+
+  async function enablePush() {
+    const r = await subscribeToPush();
+    setPushState(r.ok ? "on" : "off");
+    if (!r.ok && r.reason) console.warn("push:", r.reason);
+  }
 
   // ---- Gmail connection status (own board only) ----
   useEffect(() => {
@@ -450,19 +502,26 @@ export default function Board({
               aria-label="Notifications"
             >
               bell
-              {unread.length > 0 && <span className={styles.bellDot}>{unread.length}</span>}
+              {notif.total > 0 && <span className={styles.bellDot}>{notif.total}</span>}
             </button>
             {showBell && (
               <div className={styles.bellMenu}>
-                {unread.length === 0 ? (
-                  <div className={styles.bellEmpty}>No new replies.</div>
-                ) : (
-                  unread.map((c) => (
-                    <button key={c.id} className={styles.bellItem} onClick={() => openCard(c.id)}>
-                      <div className={styles.cardName}>{c.name}</div>
-                      <div className={styles.cardMeta}>{digestOf(c)}</div>
-                    </button>
-                  ))
+                {notif.total === 0 && <div className={styles.bellEmpty}>Nothing needs you.</div>}
+                <NotifGroup label="replies" items={notif.replies} onOpen={openCard} />
+                <NotifGroup label="meetings soon" items={notif.meetings} onOpen={openCard} />
+                <NotifGroup label="overdue promises" items={notif.promises} onOpen={openCard} />
+                {canWrite && pushState !== "unavailable" && (
+                  <div className={styles.bellFoot}>
+                    {pushState === "on" ? (
+                      <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                        browser notifications on ✓
+                      </span>
+                    ) : (
+                      <button className="btn" onClick={enablePush}>
+                        enable browser notifications
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -704,6 +763,37 @@ export default function Board({
         />
       )}
     </div>
+  );
+}
+
+/* ---------------- Notification bell groups ---------------- */
+
+function NotifGroup({
+  label,
+  items,
+  onOpen,
+}: {
+  label: string;
+  items: NotificationItem[];
+  onOpen: (id: string) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      <div className={styles.bellGroup}>
+        {label} · {items.length}
+      </div>
+      {items.map((n, i) => (
+        <button
+          key={`${n.kind}-${n.contactId}-${i}`}
+          className={styles.bellItem}
+          onClick={() => onOpen(n.contactId)}
+        >
+          <div className={styles.cardName}>{n.title}</div>
+          <div className={styles.cardMeta}>{n.detail}</div>
+        </button>
+      ))}
+    </>
   );
 }
 

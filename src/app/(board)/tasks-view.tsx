@@ -62,22 +62,33 @@ export default function TasksView({
   const open = tasks.filter((t) => !t.done);
   const done = tasks.filter((t) => t.done);
 
-  const row = (t: OwnerTask) => (
-    <div key={t.id} className={styles.taskListRow}>
-      <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggle(t)} />
-      <span
-        className={styles.taskBody}
-        style={{ textDecoration: t.done ? "line-through" : "none", opacity: t.done ? 0.5 : 1 }}
-      >
-        {t.body}
-      </span>
-      {t.source === "ai" && <span className={styles.aiTag}>ai</span>}
-      <button className={styles.taskRef} onClick={() => onOpen(t.contact_id)} title="Open contact">
-        {t.contact_name}
-        {t.contact_company ? ` · ${t.contact_company}` : ""}
-      </button>
-    </div>
-  );
+  const row = (t: OwnerTask) => {
+    const overdue = !t.done && !!t.due_at && new Date(t.due_at).getTime() < Date.now();
+    return (
+      <div key={t.id} className={styles.taskListRow}>
+        <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggle(t)} />
+        <span
+          className={styles.taskBody}
+          style={{ textDecoration: t.done ? "line-through" : "none", opacity: t.done ? 0.5 : 1 }}
+        >
+          {t.body}
+        </span>
+        {t.due_at && (
+          <span
+            className={overdue ? styles.chipAccent : styles.chip}
+            title={new Date(t.due_at).toLocaleString()}
+          >
+            {overdue ? "overdue" : `due ${new Date(t.due_at).toLocaleDateString()}`}
+          </span>
+        )}
+        {t.source === "ai" && <span className={styles.aiTag}>ai</span>}
+        <button className={styles.taskRef} onClick={() => onOpen(t.contact_id)} title="Open contact">
+          {t.contact_name}
+          {t.contact_company ? ` · ${t.contact_company}` : ""}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className={styles.today}>

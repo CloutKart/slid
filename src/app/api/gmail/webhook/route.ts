@@ -15,6 +15,7 @@ import {
   updateHistoryId,
 } from "@/lib/email-account";
 import { enrichContact } from "@/lib/ai-enrich";
+import { sendPushToOwner } from "@/lib/push";
 import type { Identity } from "@/lib/db";
 import type { AppSession } from "@/lib/session";
 
@@ -68,7 +69,17 @@ async function processNotification(note: GmailNotification): Promise<void> {
       snippet: msg.body || msg.snippet,
       subject: msg.subject,
     });
-    if (result.matched && !result.duplicate && result.contactId) matched.add(result.contactId);
+    if (result.matched && !result.duplicate && result.contactId) {
+      matched.add(result.contactId);
+      // Browser push for a genuinely new reply. Best-effort: a push failure must
+      // never break reply ingestion.
+      await sendPushToOwner(ownerId, {
+        title: `New reply — ${msg.from ? msg.from.replace(/<[^>]+>/, "").trim() || msg.fromEmail : msg.fromEmail}`,
+        body: (msg.body || msg.snippet || "").slice(0, 160),
+        url: "/",
+        tag: `reply-${result.contactId}`,
+      }).catch((err) => console.error("push failed:", err));
+    }
   }
 
   await updateHistoryId(id, note.historyId);

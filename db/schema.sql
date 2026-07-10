@@ -280,3 +280,28 @@ CREATE POLICY template_write ON template FOR ALL
 -- ===========================================================================
 ALTER TABLE contact_ai ADD COLUMN IF NOT EXISTS confidence real;
 ALTER TABLE contact    ADD COLUMN IF NOT EXISTS next_meeting_link text;
+
+--   task.due_at : a "promise" deadline. Past-due + not done => an overdue promise
+--     in the notification bell.
+ALTER TABLE task ADD COLUMN IF NOT EXISTS due_at timestamptz;
+CREATE INDEX IF NOT EXISTS task_due_idx ON task (owner_id, due_at) WHERE done = false;
+
+--   push_subscription : browser Web Push endpoints, one row per device. Own-only
+--     for everything (a founder must never read a teammate's push endpoints), the
+--     same posture as email_account. The webhook acts AS the owner via withUser().
+CREATE TABLE IF NOT EXISTS push_subscription (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id   uuid NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+  endpoint   text NOT NULL UNIQUE,
+  p256dh     text NOT NULL,
+  auth       text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS push_owner_idx ON push_subscription (owner_id);
+
+ALTER TABLE push_subscription ENABLE ROW LEVEL SECURITY;
+ALTER TABLE push_subscription FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS push_subscription_all ON push_subscription;
+CREATE POLICY push_subscription_all ON push_subscription FOR ALL
+  USING (owner_id = app_current_user_id())
+  WITH CHECK (owner_id = app_current_user_id());
