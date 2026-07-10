@@ -8,6 +8,7 @@ import {
   type GmailNotification,
 } from "@/lib/gmail";
 import {
+  applyCalendarNotice,
   applyInboundReply,
   getEmailAccount,
   ownerForMailbox,
@@ -49,6 +50,17 @@ async function processNotification(note: GmailNotification): Promise<void> {
   for (const ref of added) {
     const msg = await getMessage(accessToken, ref.id);
     if (!isInboundReply(msg, account.email)) continue;
+    // Calendar RSVP/invite notifications: log a one-line touch, never treat them
+    // as a prospect reply (no unread, no stage move, no AI enrichment).
+    if (msg.calendarNotice) {
+      await applyCalendarNotice(ownerId, {
+        senderEmail: msg.fromEmail!,
+        threadId: msg.threadId,
+        messageId: msg.id,
+        summary: msg.calendarNotice.summary,
+      });
+      continue;
+    }
     const result = await applyInboundReply(ownerId, {
       senderEmail: msg.fromEmail!,
       threadId: msg.threadId,

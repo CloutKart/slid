@@ -37,6 +37,9 @@ export type ParsedMessage = {
   /** The reply's actual text: text/plain body, quoted history stripped, entities
    *  decoded. Falls back to the (decoded) snippet when no body part is present. */
   body: string;
+  /** Set when this is a Google Calendar notification (RSVP / invite / update):
+   *  a short journal line to log instead of the noisy notification body. */
+  calendarNotice: CalendarNotice | null;
   labelIds: string[];
 };
 
@@ -46,6 +49,13 @@ export function parseEmail(from: string | null): string | null {
   const angle = from.match(/<([^>]+)>/);
   const raw = (angle ? angle[1] : from).trim().toLowerCase();
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) ? raw : null;
+}
+
+/** Extract the display name from a `From` header ("Name <a@b.com>" → "Name"). */
+export function parseName(from: string | null): string | null {
+  if (!from) return null;
+  const m = from.match(/^\s*"?([^"<]+?)"?\s*<[^>]+>/);
+  return m ? m[1].trim() : null;
 }
 
 /** True if a message is an inbound reply (not our own send/draft, not from us). */
@@ -137,6 +147,38 @@ export function cleanBody(raw: string): string {
     .replace(/\n{3,}/g, "\n\n")
     .trim()
     .slice(0, 4000);
+}
+
+// ---- Calendar notifications (pure) ----------------------------------------
+// Google Calendar auto-emails the organizer on RSVPs/invites/updates. These are
+// long boilerplate (guest lists, view/settings links, encoded event ids) and are
+// NOT a prospect reply — so we log a one-line summary instead of the body, and
+// never flag the card unread or move it to Replied.
+
+export type CalendarNotice = { response: "accepted" | "declined" | "tentative" | null; summary: string };
+
+const RSVP_SUBJECT = /^(Accepted|Declined|Tentative|Invitation|Updated invitation|Canceled|Cancelled):\s*(.*)$/i;
+
+/** If this looks like a Google Calendar notification, return a short journal line
+ *  (+ the RSVP response, if any); else null. Detected by a text/calendar MIME
+ *  part, the calendar-notification sender, or an RSVP/invite subject prefix. */
+export function parseCalendarNotice(opts: {
+  from: string | null;
+  subject: string | null;
+  hasCalendarPart: boolean;
+}): CalendarNotice | null {
+  const subject = (opts.subject ?? "").trim();
+  const m = subject.match(RSVP_SUBJECT);
+  const fromCalBot = (opts.from ?? "").toLowerCase().includes("calendar-notification@google.com");
+  if (!opts.hasCalendarPart && !fromCalBot && !m) return null;
+
+  const who = parseName(opts.from) || "A guest";
+  const verb = m?.[1]?.toLowerCase();
+  const title = (m?.[2]?.trim() || subject || "the meeting").slice(0, 120);
+  if (verb === "accepted" || verb === "declined" || verb === "tentative") {
+    return { response: verb, summary: `📅 ${who} ${verb} — ${title}` };
+  }
+  return { response: null, summary: `📅 ${subject || title}`.slice(0, 140) };
 }
 
 // ---- Network calls --------------------------------------------------------
@@ -238,16 +280,19 @@ export async function getMessage(accessToken: string, id: string): Promise<Parse
   const header = (name: string) =>
     headers.find((h) => h.name.toLowerCase() === name)?.value ?? null;
   const from = header("from");
+  const subject = header("subject");
   const snippet = decodeEntities(json.snippet ?? "");
   const body = json.payload ? cleanBody(extractBody(json.payload)) : "";
+  const hasCalendarPart = json.payload ? !!findMimePart(json.payload, "text/calendar") : false;
   return {
     id: json.id,
     threadId: json.threadId,
     from,
     fromEmail: parseEmail(from),
-    subject: header("subject"),
+    subject,
     snippet,
     body: body || snippet,
+    calendarNotice: parseCalendarNotice({ from, subject, hasCalendarPart }),
     labelIds: json.labelIds ?? [],
   };
 }

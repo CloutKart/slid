@@ -16,7 +16,9 @@ import {
   decodePubSub,
   extractBody,
   isInboundReply,
+  parseCalendarNotice,
   parseEmail,
+  parseName,
   stripQuotedReply,
   type ParsedMessage,
 } from "@/lib/gmail";
@@ -55,6 +57,7 @@ function makeMsg(over: Partial<ParsedMessage>): ParsedMessage {
     subject: "Re: intro",
     snippet: "Sounds great, what's turnaround?",
     body: "Sounds great, what's turnaround?",
+    calendarNotice: null,
     labelIds: ["INBOX"],
     ...over,
   };
@@ -105,6 +108,16 @@ async function main() {
     cleanBody("Hi Shivam, could you send three more &#39;concepts&#39;?\nOn Thu Jul 10 Shivam wrote:\n> original") ===
       "Hi Shivam, could you send three more 'concepts'?",
   );
+
+  console.log("calendar notification detection:");
+  check("parseName pulls the display name", parseName("Shivam Bailwal <shivam@x.co>") === "Shivam Bailwal");
+  const rsvp = parseCalendarNotice({ from: "Shivam Bailwal <shivam@x.co>", subject: "Accepted: Call with Arthur", hasCalendarPart: true });
+  check("RSVP → short accepted summary", rsvp?.response === "accepted" && rsvp.summary === "📅 Shivam Bailwal accepted — Call with Arthur");
+  check(
+    "text/calendar part alone flags a notice",
+    parseCalendarNotice({ from: "calendar-notification@google.com", subject: "Invitation: Sync", hasCalendarPart: false })?.summary.startsWith("📅") === true,
+  );
+  check("a normal reply is not a calendar notice", parseCalendarNotice({ from: "Lucas <lucas@x.co>", subject: "Re: intro", hasCalendarPart: false }) === null);
 
   console.log("email-account (tokens encrypted at rest):");
   await saveEmailAccount(ALICE_IDN, {

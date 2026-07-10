@@ -188,3 +188,46 @@ export async function applyInboundReply(
     return { matched: true, contactId };
   });
 }
+
+/** Log a Google Calendar notification (RSVP/invite/update) as a short `meeting`
+ *  journal line. Unlike a reply, this does NOT mark the card unread or move it to
+ *  Replied — it's an informational touch, not something the user must answer.
+ *  Same matching + dedupe (by Gmail message id) as applyInboundReply. */
+export async function applyCalendarNotice(
+  ownerId: string,
+  r: { senderEmail: string; threadId: string | null; messageId: string; summary: string },
+): Promise<{ matched: boolean; duplicate?: boolean; contactId?: string }> {
+  const id: Identity = { userId: ownerId, role: "member" };
+  return withUser(id, async (client) => {
+    const found = await client.query<{ id: string }>(
+      `SELECT id FROM contact
+       WHERE owner_id = $1
+         AND (
+           ($2::text IS NOT NULL AND gmail_thread_id = $2)
+           OR (channel = 'email' AND email IS NOT NULL AND lower(email) = lower($3))
+         )
+       ORDER BY (gmail_thread_id = $2) DESC NULLS LAST, last_activity_at DESC
+       LIMIT 1`,
+      [ownerId, r.threadId, r.senderEmail],
+    );
+    const contactId = found.rows[0]?.id;
+    if (!contactId) return { matched: false };
+
+    const inserted = await client.query(
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id)
+       VALUES ($1, $2, 'meeting', $3, $4)
+       ON CONFLICT (owner_id, external_id) DO NOTHING
+       RETURNING id`,
+      [contactId, ownerId, r.summary, r.messageId],
+    );
+    if (inserted.rowCount === 0) return { matched: true, duplicate: true, contactId };
+
+    await client.query(
+      `UPDATE contact
+       SET last_activity_at = now(), gmail_thread_id = COALESCE(gmail_thread_id, $2)
+       WHERE id = $1`,
+      [contactId, r.threadId],
+    );
+    return { matched: true, contactId };
+  });
+}
