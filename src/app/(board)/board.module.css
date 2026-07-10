@@ -555,6 +555,39 @@
   flex: none;
 }
 
+/* ---- Card hover timeline: Sent → Replied → Meeting → Closed ---- */
+/* Always occupies its row (no layout shift on hover); only the opacity changes. */
+.timelineRail {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 10px;
+  height: 6px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.card:hover .timelineRail,
+.card:focus-within .timelineRail {
+  opacity: 1;
+}
+.timelineNode {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+  flex: none;
+}
+.timelineSeg {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.timelineSegOn { background: var(--fg-faint); }
+
+@media (prefers-reduced-motion: reduce) {
+  .timelineRail { transition: none; }
+}
+
 /* ---- Calendar (picker + agenda popups) ---- */
 .calWrap {
   position: fixed;

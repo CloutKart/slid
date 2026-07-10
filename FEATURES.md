@@ -14,6 +14,9 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ Rich cards: name, role · company, channel tag, **AI digest line**, tags, stage tick
 - ✅ Emphasis only where it matters: **unread reply** dot, **overdue** ("due") flag
 - ✅ **Relationship-health dot** per card (cold / warm / active / dormant)
+- ✅ **Hover timeline** — a Sent → Replied → Meeting → Closed rail fades in on hover, with
+  reached milestones filled in their stage colors (derived from the stage; no extra fetch,
+  no layout shift, `prefers-reduced-motion` respected)
 - ✅ **Expanding card** — clicking a tile grows it into a large centered card (FLIP from the
   tile) holding digest, AI, journal & actions (replaced the side drawer)
 - ✅ Tag filter **and** health filter on the board

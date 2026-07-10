@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
 import { STAGES } from "@/lib/types";
@@ -59,6 +59,38 @@ const HEALTH_META: Record<Health, { label: string; color: string }> = {
 };
 
 const HEALTH_ORDER: Health[] = ["active", "warm", "cold", "dormant"];
+
+// The four milestones a thread passes through. A node is "reached" once the card
+// has advanced to (or past) its stage — derived from the stage alone, no fetch.
+const TIMELINE: { stage: Stage; label: string }[] = [
+  { stage: "contacted", label: "Sent" },
+  { stage: "replied", label: "Replied" },
+  { stage: "meeting", label: "Meeting" },
+  { stage: "won", label: "Closed" },
+];
+
+function CardTimeline({ stage }: { stage: Stage }) {
+  const reachedIdx = STAGES.indexOf(stage);
+  return (
+    <div className={styles.timelineRail} aria-hidden="true">
+      {TIMELINE.map((node, i) => {
+        const reached = reachedIdx >= STAGES.indexOf(node.stage);
+        return (
+          <Fragment key={node.stage}>
+            {i > 0 && (
+              <span className={`${styles.timelineSeg} ${reached ? styles.timelineSegOn : ""}`} />
+            )}
+            <span
+              className={styles.timelineNode}
+              style={reached ? { background: STAGE_META[node.stage].tick } : undefined}
+              title={`${node.label}${reached ? " ✓" : ""}`}
+            />
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
 
 const DIGEST_FALLBACK: Record<Stage, string> = {
   queued: "Why we're reaching out",
@@ -679,6 +711,7 @@ export default function Board({
                         ))}
                       </div>
                     )}
+                    <CardTimeline stage={c.stage} />
                   </article>
                 ))}
               </div>
