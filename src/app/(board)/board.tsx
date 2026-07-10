@@ -328,12 +328,11 @@ export default function Board({
     };
   }, [canWrite, viewOwner]);
 
-  // ---- Owner's tasks: power the bell's "overdue promises" group ----
+  // ---- Viewed board's tasks: power the bell's "overdue promises" group ----
+  // Not gated on canWrite: the bell already reflects the *viewed* board's replies
+  // and meetings, so its promises should too. RLS decides what's readable — a
+  // founder sees a member's tasks; a member asking for another owner gets none.
   useEffect(() => {
-    if (!canWrite) {
-      setOwnerTasks([]);
-      return;
-    }
     let cancelled = false;
     const load = () => {
       fetch(`/api/tasks?owner=${viewOwner}`)
@@ -351,7 +350,7 @@ export default function Board({
       clearInterval(iv);
       window.removeEventListener("focus", load);
     };
-  }, [canWrite, viewOwner]);
+  }, [viewOwner]);
 
   // ---- Web Push availability + whether this browser is subscribed ----
   useEffect(() => {
