@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, Stage, TeamMember } from "@/lib/types";
 import { STAGES } from "@/lib/types";
-import { bucketToday, isDueForFollowup, isSnoozed, todayCount, type TodayBuckets } from "@/lib/followup";
+import { bucketToday, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type TodayBuckets } from "@/lib/followup";
 import { checkTemplated } from "@/lib/guardrail";
 import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
@@ -47,6 +47,15 @@ const STAGE_META: Record<Stage, { label: string; num: string; tick: string }> = 
   meeting: { label: "In talks", num: "04", tick: "var(--stage-meeting)" },
   won: { label: "Closed", num: "05", tick: "var(--stage-won)" },
 };
+
+const HEALTH_META: Record<Health, { label: string; color: string }> = {
+  active: { label: "active", color: "#6f9e6a" },
+  warm: { label: "warm", color: "#c9974a" },
+  cold: { label: "cold", color: "#5f8fc4" },
+  dormant: { label: "dormant", color: "#7a726a" },
+};
+
+const HEALTH_ORDER: Health[] = ["active", "warm", "cold", "dormant"];
 
 const DIGEST_FALLBACK: Record<Stage, string> = {
   queued: "Why we're reaching out",
@@ -124,12 +133,13 @@ export default function Board({
   const [overStage, setOverStage] = useState<Stage | null>(null);
   const [gmail, setGmail] = useState<GmailStatus | null>(null);
   const [gmailBusy, setGmailBusy] = useState(false);
-  const [view, setView] = useState<"board" | "today" | "tasks" | "stats">("board");
+  const [view, setView] = useState<"board" | "today" | "tasks" | "stats">("today");
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [healthFilter, setHealthFilter] = useState<Health | null>(null);
 
   const canWrite = viewOwner === session.userId;
   const unread = contacts.filter((c) => c.unread);
@@ -488,25 +498,34 @@ export default function Board({
 
       {view === "board" ? (
       <>
-        {allTags.length > 0 && (
-          <div className={styles.filterRow}>
+        <div className={styles.filterRow}>
+          <button
+            className={!healthFilter ? styles.tagPillActive : styles.tagPill}
+            onClick={() => setHealthFilter(null)}
+          >
+            all
+          </button>
+          {HEALTH_ORDER.map((h) => (
             <button
-              className={!tagFilter ? styles.tagPillActive : styles.tagPill}
-              onClick={() => setTagFilter(null)}
+              key={h}
+              className={healthFilter === h ? styles.tagPillActive : styles.tagPill}
+              onClick={() => setHealthFilter((cur) => (cur === h ? null : h))}
             >
-              all
+              <span className={styles.healthDot} style={{ background: HEALTH_META[h].color }} />
+              {h}
             </button>
-            {allTags.map((t) => (
-              <button
-                key={t}
-                className={tagFilter === t ? styles.tagPillActive : styles.tagPill}
-                onClick={() => setTagFilter((cur) => (cur === t ? null : t))}
-              >
-                #{t}
-              </button>
-            ))}
-          </div>
-        )}
+          ))}
+          {allTags.length > 0 && <span className={styles.filterDiv} />}
+          {allTags.map((t) => (
+            <button
+              key={t}
+              className={tagFilter === t ? styles.tagPillActive : styles.tagPill}
+              onClick={() => setTagFilter((cur) => (cur === t ? null : t))}
+            >
+              #{t}
+            </button>
+          ))}
+        </div>
         <div className={styles.board} ref={boardRef}>
           {STAGES.map((stage) => {
             const meta = STAGE_META[stage];
@@ -514,7 +533,8 @@ export default function Board({
               (c) =>
                 c.stage === stage &&
                 !isSnoozed(c, now) &&
-                (!tagFilter || (c.tags ?? []).includes(tagFilter)),
+                (!tagFilter || (c.tags ?? []).includes(tagFilter)) &&
+                (!healthFilter || relationshipHealth(c, now) === healthFilter),
             );
           return (
             <section
@@ -560,6 +580,16 @@ export default function Board({
                       <span className={c.channel === "email" ? "tag tag--email" : "tag tag--linkedin"}>
                         {c.channel === "email" ? "mail" : "in"}
                       </span>
+                      {(() => {
+                        const h = relationshipHealth(c, now);
+                        return (
+                          <span
+                            className={styles.healthDot}
+                            style={{ background: HEALTH_META[h].color }}
+                            title={`${HEALTH_META[h].label} relationship`}
+                          />
+                        );
+                      })()}
                       {c.unread ? (
                         <span className={styles.unreadDot} title="Unread reply" />
                       ) : isDueForFollowup(c, now) ? (
@@ -880,8 +910,13 @@ function CardExpand({
         </div>
 
         <div className={styles.drawerBody}>
-          <p className="eyebrow" style={{ marginBottom: 6 }}>
-            digest · {meta.label.toLowerCase()}
+          <p className="eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
+            <span>digest · {meta.label.toLowerCase()}</span>
+            <span
+              className={styles.healthDot}
+              style={{ background: HEALTH_META[relationshipHealth(contact, now)].color }}
+            />
+            <span>{HEALTH_META[relationshipHealth(contact, now)].label}</span>
           </p>
           <div className={styles.digestBlock}>{digestOf(contact)}</div>
 
@@ -1194,18 +1229,35 @@ function TodayView({
           <span className={`${styles.summaryChip} ${buckets.replies.length ? styles.summaryChipAccent : ""}`}>
             <b>{buckets.replies.length}</b> to handle
           </span>
+          {buckets.quickAck.length > 0 && (
+            <span className={styles.summaryChip}>
+              <b>{buckets.quickAck.length}</b> quick ack
+            </span>
+          )}
           <span className={styles.summaryChip}>
             <b>{buckets.meetings.length}</b> meetings
           </span>
           <span className={styles.summaryChip}>
             <b>{buckets.due.length}</b> due
           </span>
+          {buckets.quiet.length > 0 && (
+            <span className={styles.summaryChip}>
+              <b>{buckets.quiet.length}</b> quiet
+            </span>
+          )}
         </div>
       </div>
       {empty && (
         <div className={styles.todayEmpty}>nothing needs you right now — the queue is clear.</div>
       )}
       <TodaySection title="replies to handle" tint="var(--accent)" items={buckets.replies} now={now} onOpen={onOpen} />
+      <TodaySection
+        title="quick acknowledgements"
+        tint="var(--stage-replied)"
+        items={buckets.quickAck}
+        now={now}
+        onOpen={onOpen}
+      />
       <TodaySection
         title="meetings today"
         tint="var(--linkedin)"
@@ -1225,6 +1277,15 @@ function TodayView({
         now={now}
         onOpen={onOpen}
         onSnooze={canWrite ? onSnooze : undefined}
+      />
+      <TodaySection
+        title="quiet leads"
+        tint="#7a726a"
+        items={buckets.quiet}
+        now={now}
+        onOpen={onOpen}
+        onSnooze={canWrite ? onSnooze : undefined}
+        meta={(c) => `${Math.floor((now - new Date(c.last_activity_at).getTime()) / 86_400_000)}d quiet`}
       />
     </div>
   );

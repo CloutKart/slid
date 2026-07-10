@@ -43,10 +43,30 @@ export function isDueForFollowup(c: Contact, now: number): boolean {
   return daysSince(c.last_activity_at, now) >= CADENCE_DAYS[c.stage];
 }
 
+// ---- Relationship health -------------------------------------------------
+// A calm status signal (not a lead score) derived only from stage + activity:
+//   active  — a live conversation (unread reply, in talks, replied, or closed)
+//   warm    — reached out, awaiting their reply
+//   cold    — fresh backlog, not yet worked
+//   dormant — snoozed, or gone quiet well past its follow-up cadence
+export type Health = "cold" | "warm" | "active" | "dormant";
+
+export function relationshipHealth(c: Contact, now: number): Health {
+  if (isSnoozed(c, now)) return "dormant";
+  if (c.stage === "won") return "active";
+  const cadence = CADENCE_DAYS[c.stage];
+  if (cadence !== Infinity && daysSince(c.last_activity_at, now) >= cadence * 2) return "dormant";
+  if (c.unread || c.stage === "meeting" || c.stage === "replied") return "active";
+  if (c.stage === "contacted") return "warm";
+  return "cold";
+}
+
 export type TodayBuckets = {
-  replies: Contact[]; // unread — a reply landed
+  replies: Contact[]; // unread, needs a real response
+  quickAck: Contact[]; // unread, just a quick acknowledgement
   meetings: Contact[]; // scheduled today
   due: Contact[]; // follow-ups now due
+  quiet: Contact[]; // gone quiet well past cadence — re-engage or let go
 };
 
 // Batch-triage ordering for the replies queue: real replies first, auto-replies
@@ -56,22 +76,30 @@ export function triageRank(c: Contact): number {
   return c.triage ? (TRIAGE_RANK[c.triage] ?? 1) : 1;
 }
 
-/** Each card lands in at most one bucket, by priority: reply > meeting > due.
- *  Snoozed cards are excluded entirely. Replies are ranked by triage effort. */
+/** Each card lands in at most one bucket, by priority:
+ *  reply/quick-ack > meeting > due > quiet. Snoozed cards are excluded entirely.
+ *  Unread splits by triage effort; a due card that's gone dormant (past 2×
+ *  cadence) drops to `quiet` instead of `due`. Replies are ranked by effort. */
 export function bucketToday(contacts: Contact[], now: number): TodayBuckets {
   const replies: Contact[] = [];
+  const quickAck: Contact[] = [];
   const meetings: Contact[] = [];
   const due: Contact[] = [];
+  const quiet: Contact[] = [];
   for (const c of contacts) {
     if (isSnoozed(c, now)) continue;
-    if (c.unread) replies.push(c);
-    else if (isMeetingToday(c, now)) meetings.push(c);
-    else if (isDueForFollowup(c, now)) due.push(c);
+    if (c.unread) {
+      (c.triage === "quick_ack" ? quickAck : replies).push(c);
+    } else if (isMeetingToday(c, now)) {
+      meetings.push(c);
+    } else if (isDueForFollowup(c, now)) {
+      (relationshipHealth(c, now) === "dormant" ? quiet : due).push(c);
+    }
   }
   replies.sort((a, b) => triageRank(a) - triageRank(b));
-  return { replies, meetings, due };
+  return { replies, quickAck, meetings, due, quiet };
 }
 
 export function todayCount(b: TodayBuckets): number {
-  return b.replies.length + b.meetings.length + b.due.length;
+  return b.replies.length + b.quickAck.length + b.meetings.length + b.due.length + b.quiet.length;
 }

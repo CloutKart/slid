@@ -12,6 +12,8 @@
  */
 import { parseCsv, parseImport } from "@/lib/import-csv";
 import { checkTemplated } from "@/lib/guardrail";
+import { bucketToday, relationshipHealth } from "@/lib/followup";
+import type { Contact } from "@/lib/types";
 
 try {
   (process as { loadEnvFile?: (p: string) => void }).loadEnvFile?.(".env.local");
@@ -44,6 +46,40 @@ Bob,Roe,Kite,CTO,`,
   check("flags a cliché template", checkTemplated("Hi there, I hope this email finds you well. Just circling back!").tooTemplated);
   check("flags an unfilled placeholder", checkTemplated("Hey {{name}}, quick question for you.").tooTemplated);
   check("passes specific, personal copy", !checkTemplated("Marcus — for a 6-asset batch we turn around in 5 business days, proof on day 3.").tooTemplated);
+
+  console.log("relationship health + today buckets (pure):");
+  const now = Date.now();
+  const day = 86_400_000;
+  const noon = new Date(now);
+  noon.setHours(12, 0, 0, 0);
+  const mk = (over: Partial<Contact>): Contact => ({
+    id: crypto.randomUUID(), owner_id: "o", name: "X", company: null, role_title: null,
+    channel: "email", stage: "queued", digest: null, unread: false,
+    last_activity_at: new Date(now).toISOString(), email: null, gmail_thread_id: null,
+    linkedin_url: null, snooze_until: null, next_meeting_at: null, tags: [], ...over,
+  });
+  check("unread → active", relationshipHealth(mk({ unread: true }), now) === "active");
+  check("won → active", relationshipHealth(mk({ stage: "won" }), now) === "active");
+  check("contacted fresh → warm", relationshipHealth(mk({ stage: "contacted" }), now) === "warm");
+  check("queued fresh → cold", relationshipHealth(mk({ stage: "queued" }), now) === "cold");
+  check("snoozed → dormant", relationshipHealth(mk({ snooze_until: new Date(now + day).toISOString() }), now) === "dormant");
+  check("contacted long-quiet → dormant", relationshipHealth(mk({ stage: "contacted", last_activity_at: new Date(now - 10 * day).toISOString() }), now) === "dormant");
+
+  const b = bucketToday(
+    [
+      mk({ unread: true }),
+      mk({ unread: true, triage: "quick_ack" }),
+      mk({ next_meeting_at: noon.toISOString() }),
+      mk({ stage: "contacted", last_activity_at: new Date(now - 4 * day).toISOString() }),
+      mk({ stage: "contacted", last_activity_at: new Date(now - 8 * day).toISOString() }),
+      mk({ snooze_until: new Date(now + day).toISOString() }),
+    ],
+    now,
+  );
+  check("reply / quick-ack split by triage", b.replies.length === 1 && b.quickAck.length === 1);
+  check("meeting today bucketed", b.meetings.length === 1);
+  check("due vs quiet split by staleness", b.due.length === 1 && b.quiet.length === 1);
+  check("snoozed excluded from Today", [...b.replies, ...b.quickAck, ...b.meetings, ...b.due, ...b.quiet].every((c) => !c.snooze_until));
 
   if (!process.env.DATABASE_URL) {
     console.log("\n(skipping DB checks — DATABASE_URL not set)");
