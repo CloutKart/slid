@@ -31,6 +31,14 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ Per-contact task checklist in the card (toggle done); read-only for founders on a
   teammate's board
 
+## Journal
+- ✅ Per-contact timeline of every touch: `sent` · `reply` · `note` · `meeting` · `call` · `moved`
+- ✅ Manual logging from the card: log message, log their reply, log meeting, add note
+- ✅ **Fast commands** in the log box — type `/note`, `/meeting`, `/call`, or `/promise` and the
+  card previews exactly what it will do before you run it. `/promise Send the SOW by friday`
+  creates a commitment with a due date (accepts `2026-07-20`, `today`, `tomorrow`, a weekday,
+  `next friday`, `3d`, `2w`). Aliases: `/n` `/m` `/c` `/p`.
+
 ## Relationship intelligence
 - ✅ **Health states** computed from stage + activity: active / warm / cold / dormant
   (replaces lead scoring); shown on cards, in the expanded card, and as a filter

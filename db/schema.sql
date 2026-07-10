@@ -305,3 +305,9 @@ DROP POLICY IF EXISTS push_subscription_all ON push_subscription;
 CREATE POLICY push_subscription_all ON push_subscription FOR ALL
   USING (owner_id = app_current_user_id())
   WITH CHECK (owner_id = app_current_user_id());
+
+--   journal_event.kind gains 'call' so the /call fast-command logs a real kind
+--   rather than masquerading as a meeting.
+ALTER TABLE journal_event DROP CONSTRAINT IF EXISTS journal_event_kind_check;
+ALTER TABLE journal_event ADD CONSTRAINT journal_event_kind_check
+  CHECK (kind IN ('sent', 'view', 'reply', 'note', 'meeting', 'moved', 'call'));

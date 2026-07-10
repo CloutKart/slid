@@ -4,7 +4,7 @@
 
 export type Stage = "queued" | "contacted" | "replied" | "meeting" | "won";
 export type Channel = "email" | "linkedin";
-export type EventKind = "sent" | "view" | "reply" | "note" | "meeting" | "moved";
+export type EventKind = "sent" | "view" | "reply" | "note" | "meeting" | "moved" | "call";
 
 export const STAGES: Stage[] = ["queued", "contacted", "replied", "meeting", "won"];
 

@@ -74,7 +74,7 @@ export async function moveCard(
 export async function addEvent(
   session: AppSession,
   contactId: string,
-  kind: Extract<EventKind, "sent" | "meeting" | "note">,
+  kind: Extract<EventKind, "sent" | "meeting" | "note" | "call">,
   body: string,
 ): Promise<JournalEvent | null> {
   return withUser(identity(session), async (client) => {

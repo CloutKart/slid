@@ -31,7 +31,7 @@ const patchSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("log"),
     contactId: z.uuid(),
-    kind: z.enum(["sent", "meeting", "note"]),
+    kind: z.enum(["sent", "meeting", "note", "call"]),
     body: z.string().trim().min(1).max(4000),
   }),
   z.object({ action: z.literal("read"), contactId: z.uuid() }),

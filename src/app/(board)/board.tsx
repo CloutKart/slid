@@ -7,6 +7,7 @@ import { STAGES } from "@/lib/types";
 import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type NotificationItem, type TodayBuckets } from "@/lib/followup";
 import { subscribeToPush } from "./push-client";
 import { checkTemplated } from "@/lib/guardrail";
+import { COMMAND_HELP, parseCommand } from "@/lib/journal-commands";
 import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
 import TasksView from "./tasks-view";
@@ -914,7 +915,8 @@ function CardExpand({
   const [showTemplates, setShowTemplates] = useState(false);
   const [busy, setBusy] = useState(false);
   const snoozedUntil = isSnoozed(contact, now) ? contact.snooze_until : null;
-  const draftWarning = draft.trim().length > 20 ? checkTemplated(draft) : null;
+  const cmd = parseCommand(draft, now);
+  const draftWarning = !cmd && draft.trim().length > 20 ? checkTemplated(draft) : null;
 
   // Grow the card out of the tile that was clicked (FLIP): start scaled+shifted
   // to the tile's rect, animate to its natural centered size. Plain fade/scale
@@ -953,13 +955,39 @@ function CardExpand({
     };
   }, [contact.id]);
 
-  async function log(kind: "sent" | "meeting" | "note") {
+  async function log(kind: "sent" | "meeting" | "note" | "call") {
     if (!draft.trim() || busy) return;
     setBusy(true);
     try {
       const { event } = await patch({ action: "log", contactId: contact.id, kind, body: draft.trim() });
       if (event) setEvents((e) => [event, ...e]);
       setDraft("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Run a `/note` `/meeting` `/call` `/promise` fast-command from the log box. */
+  async function runCommand() {
+    if (!cmd || busy) return;
+    setBusy(true);
+    try {
+      if (cmd.kind === "promise") {
+        const res = await fetch("/api/tasks", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            contactId: contact.id,
+            body: cmd.body,
+            dueAt: cmd.dueAt ? cmd.dueAt.toISOString() : null,
+          }),
+        });
+        if (res.ok) setDraft("");
+      } else {
+        const { event } = await patch({ action: "log", contactId: contact.id, kind: cmd.kind, body: cmd.body });
+        if (event) setEvents((e) => [event, ...e]);
+        setDraft("");
+      }
     } finally {
       setBusy(false);
     }
@@ -1103,7 +1131,7 @@ function CardExpand({
             <textarea
               className="input"
               rows={2}
-              placeholder="Log a message, meeting, or note…"
+              placeholder="Log a message, meeting, or note… — or type /note, /meeting, /call, /promise"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
@@ -1112,34 +1140,55 @@ function CardExpand({
                 too templated — {draftWarning.reasons[0]}
               </span>
             )}
-            <div className={styles.actionRow}>
-              <button className="btn" disabled={busy} onClick={() => setShowTemplates(true)}>
-                templates
-              </button>
-              <button className="btn" disabled={busy} onClick={() => log("sent")}>
-                {contact.channel === "linkedin" ? "log LinkedIn msg" : "log message"}
-              </button>
-              <button className="btn" disabled={busy} onClick={logTheirReply}>
-                log their reply
-              </button>
-              <button className="btn" disabled={busy} onClick={() => log("meeting")}>
-                log meeting
-              </button>
-              <button className="btn" disabled={busy} onClick={() => log("note")}>
-                add note
-              </button>
-              {contact.stage !== "won" && (
-                <button
-                  className="btn btn--primary"
-                  onClick={() => {
-                    onAdvance();
-                    onClose();
-                  }}
-                >
-                  advance stage →
+            {draft.trim().startsWith("/") && !cmd && (
+              <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                commands: {COMMAND_HELP}
+              </span>
+            )}
+
+            {cmd ? (
+              <div className={styles.actionRow}>
+                <span className={styles.chipAccent}>
+                  /{cmd.kind}
+                  {cmd.dueAt ? ` · due ${cmd.dueAt.toLocaleDateString()}` : ""}
+                </span>
+                <span className={styles.cardMeta} style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+                  {cmd.body}
+                </span>
+                <button className="btn btn--primary" disabled={busy} onClick={runCommand}>
+                  {cmd.kind === "promise" ? "add promise" : `log ${cmd.kind}`}
                 </button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className={styles.actionRow}>
+                <button className="btn" disabled={busy} onClick={() => setShowTemplates(true)}>
+                  templates
+                </button>
+                <button className="btn" disabled={busy} onClick={() => log("sent")}>
+                  {contact.channel === "linkedin" ? "log LinkedIn msg" : "log message"}
+                </button>
+                <button className="btn" disabled={busy} onClick={logTheirReply}>
+                  log their reply
+                </button>
+                <button className="btn" disabled={busy} onClick={() => log("meeting")}>
+                  log meeting
+                </button>
+                <button className="btn" disabled={busy} onClick={() => log("note")}>
+                  add note
+                </button>
+                {contact.stage !== "won" && (
+                  <button
+                    className="btn btn--primary"
+                    onClick={() => {
+                      onAdvance();
+                      onClose();
+                    }}
+                  >
+                    advance stage →
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className={styles.followupRow}>
               <span className={styles.followupLabel}>snooze</span>
