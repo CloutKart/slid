@@ -24,6 +24,24 @@ export function isSnoozed(c: Contact, now: number): boolean {
   return !!c.snooze_until && new Date(c.snooze_until).getTime() > now;
 }
 
+/** Read an AI-proposed meeting time as the user's LOCAL wall-clock time.
+ *  The model resolves the lead's stated time ("11 July 10 PM") into Y-M-D H:M,
+ *  but often tags it with a bare `Z` — treating those numbers as UTC and shifting
+ *  the meeting by the user's offset (10 PM IST would land at 3:30 AM the next
+ *  day). We bind the wall-clock numbers to the browser's timezone instead, so the
+ *  meeting lands exactly when it was said. Date-only defaults to 10:00 local. */
+export function localFromProposed(iso: string): Date | null {
+  const withTime = iso.match(/(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (withTime) {
+    const d = new Date(+withTime[1], +withTime[2] - 1, +withTime[3], +withTime[4], +withTime[5]);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const dateOnly = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) return new Date(+dateOnly[1], +dateOnly[2] - 1, +dateOnly[3], 10, 0);
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 /** Human countdown to an upcoming time: "in 40m" / "in 2h" / "in 3d" / "now"
  *  (and "42m ago" once it's passed). */
 export function countdownTo(iso: string, now: number): string {

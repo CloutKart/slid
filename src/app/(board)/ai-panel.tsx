@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Contact, ContactAI, Draft, DraftTone, Stage, Task } from "@/lib/types";
+import { localFromProposed } from "@/lib/followup";
 import { CalendarPicker } from "./calendar-popup";
 import styles from "./board.module.css";
 
@@ -198,6 +199,9 @@ export default function AIPanel({
   const showSuggestedMove =
     !dismissMove && ai?.suggested_stage && ai.suggested_stage !== contact.stage;
   const proposal = ai?.proposed_meeting;
+  // Interpret the model's proposed time as local wall-clock (it often tags a
+  // bare Z, which would shift the meeting by the user's UTC offset).
+  const proposedWhen = proposal?.datetime ? localFromProposed(proposal.datetime) : null;
 
   return (
     <div className={styles.ai}>
@@ -327,11 +331,11 @@ export default function AIPanel({
             scheduling · {proposal.phrase}
           </p>
           <div>{proposal.title}</div>
-          {proposal.datetime && !proposal.ambiguous ? (
+          {proposal.datetime && !proposal.ambiguous && proposedWhen ? (
             <div className={styles.actionRow} style={{ marginTop: 6 }}>
-              <span className={styles.cardMeta}>{new Date(proposal.datetime).toLocaleString()}</span>
+              <span className={styles.cardMeta}>{proposedWhen.toLocaleString()}</span>
               {canWrite && (
-                <button className="btn btn--primary" disabled={busy === "calendar"} onClick={() => addToCalendar(proposal.datetime!)}>
+                <button className="btn btn--primary" disabled={busy === "calendar"} onClick={() => addToCalendar(proposedWhen.toISOString())}>
                   {busy === "calendar" ? "…" : "add to calendar"}
                 </button>
               )}

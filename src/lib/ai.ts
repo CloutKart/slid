@@ -217,7 +217,7 @@ export function buildExtractPrompt(ctx: LeadContext): Msg[] {
     {
       role: "system",
       content:
-        "You extract concrete commitments from the lead's latest reply. Two kinds: action items the user owes, and a scheduling intent if the lead proposed/agreed to meet. Resolve relative dates against 'Today'; if a time is proposed but ambiguous, set ambiguous=true and datetime=null. " +
+        "You extract concrete commitments from the lead's latest reply. Two kinds: action items the user owes, and a scheduling intent if the lead proposed/agreed to meet. Resolve relative dates against 'Today'. Use the exact local wall-clock time the lead stated — do NOT convert time zones (e.g. '10 PM' → '...T22:00'). If a time is proposed but ambiguous, set ambiguous=true and datetime=null. " +
         'Reply as JSON: {"tasks": [string], "scheduling": {"title": string, "phrase": string, "datetime": ISO-8601 string or null, "ambiguous": boolean} or null}. ' +
         GROUNDING,
     },
