@@ -70,6 +70,10 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ **Compose & send** from your connected Gmail: To / Subject / body, seeded from the AI draft
   (tone tabs), with **regenerate** and **refine** inline. Nothing ever sends by itself — a human
   clicks Send
+- ✅ **Subject suggestion** — one click writes a subject line from what the email actually says
+  (specific to the lead, never "Quick question")
+- ✅ **"You already emailed them"** — reopening a card you've sent from shows when you last sent
+  and a preview of it, so you never double-send by accident
 - ✅ **Replies thread properly** — sends onto the card's existing Gmail conversation (`Re:` subject
   + `In-Reply-To`/`References`), so the prospect sees one continuous thread. A first send to a
   queued card advances it to **Reached out** and caches the thread id so their reply matches back

@@ -973,6 +973,10 @@ function CardExpand({
   // Emailable cards get the second block: a real composer. LinkedIn-only cards
   // keep the copy-paste draft in the AI panel.
   const showCompose = !!contact.email;
+  // The journal is newest-first, so the first `sent` touch is the latest one —
+  // that's what tells you, on reopening, that you've already emailed them.
+  const lastSentEvent = events.find((e) => e.kind === "sent");
+  const lastSent = lastSentEvent ? { at: lastSentEvent.occurred_at, body: lastSentEvent.body } : null;
 
   function refreshJournal() {
     fetch(`/api/journal?contactId=${contact.id}`)
@@ -1200,6 +1204,8 @@ function CardExpand({
             <EmailComposer
               contact={contact}
               canWrite={canWrite}
+              now={now}
+              lastSent={lastSent}
               onSent={(c) => {
                 onEvent(c);
                 refreshJournal();

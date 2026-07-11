@@ -275,8 +275,12 @@
   transform-origin: top left;
   will-change: transform, opacity;
 }
-/* Wider when the email composer takes the second block. */
-.cardExpandWide { width: min(1080px, 100%); }
+/* Wider, taller card when the email composer takes the second block — writing an
+   email needs real room. */
+.cardExpandWide {
+  width: min(1320px, 100%);
+  max-height: min(960px, 94dvh);
+}
 
 /* Two blocks: details | composer. Each scrolls on its own. */
 .cardCols {
@@ -285,13 +289,20 @@
   min-height: 0;
 }
 .cardCompose {
-  width: 46%;
-  min-width: 320px;
+  width: 55%;
+  min-width: 400px;
+  display: flex;
   overflow-y: auto;
   border-left: 1px solid var(--border);
   background: var(--panel-2);
 }
-.compose { padding: 16px 18px; }
+.compose {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px;
+}
 .composeField {
   display: flex;
   align-items: center;
@@ -299,6 +310,37 @@
   margin-bottom: 6px;
 }
 .composeField .input { flex: 1; min-width: 0; }
+/* The body grows to fill whatever height the card has. */
+.composeBody {
+  flex: 1;
+  min-height: 260px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+/* "You already emailed them" — shown when reopening a card you've sent from. */
+.sentBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--stage-won);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.sentTick { color: var(--stage-won); flex: none; }
+.sentPreview {
+  color: var(--fg-faint);
+  font-size: 11px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* Attachments */
 .attachBlock {

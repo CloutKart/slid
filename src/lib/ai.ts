@@ -199,6 +199,22 @@ export function buildRefinePrompt(ctx: LeadContext, current: string, instruction
   ];
 }
 
+export function buildSubjectPrompt(ctx: LeadContext, body: string): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You write the subject line for ONE outreach email. Make it specific to this lead and to what the email actually says — 3 to 8 words, sentence case, no trailing period, no clickbait, and never a generic opener like 'Quick question' or 'Touching base'. " +
+        'Reply as JSON: {"subject": string}. ' +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content: `${leadHeader(ctx)}\n\nThe email being sent:\n${body || "(not written yet)"}\n\nThread:\n${threadText(ctx)}`,
+    },
+  ];
+}
+
 export function buildSearchQueryPrompt(q: string, currentDate: string): Msg[] {
   return [
     {
@@ -401,6 +417,10 @@ export async function classifyReply(ctx: LeadContext) {
 }
 export async function refineDraft(ctx: LeadContext, current: string, instruction: string): Promise<Draft | null> {
   return parseRefine(await groqChat(buildRefinePrompt(ctx, current, instruction), { json: true, temperature: 0.5 }));
+}
+/** A subject line for the email currently in the composer. */
+export async function suggestSubject(ctx: LeadContext, body: string): Promise<string | null> {
+  return parseField(await groqChat(buildSubjectPrompt(ctx, body), { json: true, temperature: 0.5 }), "subject");
 }
 /** Map a natural-language query to a structured board filter (null on no match). */
 export async function nlSearchFilter(q: string): Promise<SearchFilter | null> {

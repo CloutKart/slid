@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Attachment, Contact, Draft, DraftTone } from "@/lib/types";
+import { countdownTo } from "@/lib/followup";
 import styles from "./board.module.css";
 
 // The card's right-hand block: take an AI draft, edit it, attach files, and send
@@ -20,10 +21,16 @@ function humanSize(bytes: number): string {
 export default function EmailComposer({
   contact,
   canWrite,
+  now,
+  lastSent,
   onSent,
 }: {
   contact: Contact;
   canWrite: boolean;
+  /** Shared clock — keeps the "sent 2h ago" label pure + in sync with the board. */
+  now: number;
+  /** Most recent `sent` touch, so reopening the card tells you you've already emailed. */
+  lastSent: { at: string; body: string | null } | null;
   onSent: (c: Contact) => void;
 }) {
   const isReply = !!contact.gmail_thread_id;
@@ -35,7 +42,7 @@ export default function EmailComposer({
   const [aiEnabled, setAiEnabled] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState<string[]>([]);
-  const [busy, setBusy] = useState<"send" | "draft" | "refine" | null>(null);
+  const [busy, setBusy] = useState<"send" | "draft" | "refine" | "subject" | null>(null);
   const [refineInput, setRefineInput] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +109,24 @@ export default function EmailComposer({
         setTone(d.drafts[0].tone);
         setBody(d.drafts[0].text);
       }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Ask the model for a subject line based on what's actually in the body. */
+  async function suggestSubject() {
+    setBusy("subject");
+    setError(null);
+    try {
+      const res = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "subject", contactId: contact.id, draft: body }),
+      });
+      if (!res.ok) return setError("Could not suggest a subject.");
+      const d = await res.json();
+      if (d.subject) setSubject(d.subject);
     } finally {
       setBusy(null);
     }
@@ -216,6 +241,19 @@ export default function EmailComposer({
         compose · {isReply ? "reply in thread" : "new email"}
       </p>
 
+      {/* You've emailed this person before — say so plainly on reopen. */}
+      {lastSent && (
+        <div className={styles.sentBanner}>
+          <span className={styles.sentTick}>✓</span>
+          <div style={{ minWidth: 0 }}>
+            <div>
+              you already emailed {contact.name.split(" ")[0]} · {countdownTo(lastSent.at, now)}
+            </div>
+            {lastSent.body && <div className={styles.sentPreview}>{lastSent.body.slice(0, 90)}</div>}
+          </div>
+        </div>
+      )}
+
       <div className={styles.composeField}>
         <span className={styles.followupLabel}>to</span>
         <input className="input" value={to} onChange={(e) => setTo(e.target.value)} disabled={!canWrite} />
@@ -229,6 +267,17 @@ export default function EmailComposer({
           onChange={(e) => setSubject(e.target.value)}
           disabled={!canWrite}
         />
+        {canWrite && aiEnabled && (
+          <button
+            className="btn"
+            style={{ flex: "none" }}
+            disabled={busy === "subject"}
+            onClick={suggestSubject}
+            title="Suggest a subject line from the email body"
+          >
+            {busy === "subject" ? "…" : "suggest"}
+          </button>
+        )}
       </div>
 
       {drafts.length > 0 && (
@@ -254,8 +303,7 @@ export default function EmailComposer({
       )}
 
       <textarea
-        className="input"
-        rows={12}
+        className={`input ${styles.composeBody}`}
         style={{ marginTop: 6 }}
         placeholder="Write your email — or generate a draft below."
         value={body}

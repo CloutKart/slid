@@ -10,6 +10,7 @@ import {
   generateDigest,
   refineDraft,
   structureMeetingNotes,
+  suggestSubject,
   triageReply,
 } from "@/lib/ai";
 import {
@@ -48,7 +49,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 }
 
 const postSchema = z.object({
-  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine"]),
+  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine", "subject"]),
   contactId: z.uuid(),
   notes: z.string().max(8000).optional(),
   draft: z.string().max(8000).optional(),
@@ -80,6 +81,11 @@ export async function POST(req: Request): Promise<NextResponse> {
         const drafts = await draftReplies(ctx);
         await upsertContactAI(session, input.contactId, { drafts });
         return NextResponse.json({ drafts });
+      }
+      case "subject": {
+        // Suggest a subject line for whatever is currently in the composer.
+        const subject = await suggestSubject(ctx, input.draft?.trim() ?? "");
+        return NextResponse.json({ subject });
       }
       case "refine": {
         if (!input.draft?.trim() || !input.instruction?.trim()) {
