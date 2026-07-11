@@ -63,6 +63,22 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ **Confidence indicators** on the classification and each draft; below 50% renders in the
   accent color as a "double-check me" cue
 
+## Sending email (from the card)
+- ✅ **Two-block expanded card** — details on the left (digest/health, meeting prep, AI
+  suggestions, journal, log actions), a full **email composer** on the right. Stacks on narrow
+  screens; LinkedIn-only cards keep the copy-paste draft
+- ✅ **Compose & send** from your connected Gmail: To / Subject / body, seeded from the AI draft
+  (tone tabs), with **regenerate** and **refine** inline. Nothing ever sends by itself — a human
+  clicks Send
+- ✅ **Replies thread properly** — sends onto the card's existing Gmail conversation (`Re:` subject
+  + `In-Reply-To`/`References`), so the prospect sees one continuous thread. A first send to a
+  queued card advances it to **Reached out** and caches the thread id so their reply matches back
+- ✅ **Attachments (docs & images)** up to Gmail's ~25 MB — files upload **straight from the browser
+  to Supabase Storage** via a signed URL (so large decks never squeeze through a serverless
+  function), then get pulled server-side into the MIME message. Files are **own-only** at the RLS
+  level. Optional: with no storage keys, sending still works — you just can't attach
+- ✅ Every send is journaled as a `sent` touch (attachment names included)
+
 ## Gmail integration
 - ✅ Google OAuth with `gmail.readonly` + `calendar.events` scopes; **encrypted** token storage
 - ✅ Push pipeline: `users.watch` → Pub/Sub → **webhook** → card moves to Replied + unread

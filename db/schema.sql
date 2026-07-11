@@ -311,3 +311,27 @@ CREATE POLICY push_subscription_all ON push_subscription FOR ALL
 ALTER TABLE journal_event DROP CONSTRAINT IF EXISTS journal_event_kind_check;
 ALTER TABLE journal_event ADD CONSTRAINT journal_event_kind_check
   CHECK (kind IN ('sent', 'view', 'reply', 'note', 'meeting', 'moved', 'call'));
+
+--   attachment : a file staged for an outbound email. The bytes live in Supabase
+--     Storage (private bucket `email-attachments`); only the metadata + path are
+--     here. Own-only for everything — a founder must never read a member's files,
+--     the same posture as email_account / push_subscription.
+CREATE TABLE IF NOT EXISTS attachment (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id     uuid NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+  contact_id   uuid NOT NULL REFERENCES contact(id) ON DELETE CASCADE,
+  filename     text NOT NULL,
+  mime_type    text NOT NULL DEFAULT 'application/octet-stream',
+  size_bytes   bigint NOT NULL DEFAULT 0,
+  storage_path text NOT NULL,
+  sent         boolean NOT NULL DEFAULT false,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS attachment_contact_idx ON attachment (contact_id, sent);
+
+ALTER TABLE attachment ENABLE ROW LEVEL SECURITY;
+ALTER TABLE attachment FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS attachment_all ON attachment;
+CREATE POLICY attachment_all ON attachment FOR ALL
+  USING (owner_id = app_current_user_id())
+  WITH CHECK (owner_id = app_current_user_id());

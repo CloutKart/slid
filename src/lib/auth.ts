@@ -5,6 +5,10 @@ import { getOrCreateUser } from "@/lib/db";
 import { saveEmailAccount } from "@/lib/email-account";
 
 const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+// Sending is always human-initiated (you click Send in the composer) — slid never
+// sends on its own. Adding this scope means existing users must sign in again;
+// `prompt: "consent"` below already forces that re-consent.
+const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 
 const teamDomain = (process.env.TEAM_DOMAIN || "").toLowerCase();
@@ -47,7 +51,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
       authorization: {
         params: {
-          scope: `openid email profile ${GMAIL_SCOPE} ${CALENDAR_SCOPE}`,
+          scope: `openid email profile ${GMAIL_SCOPE} ${GMAIL_SEND_SCOPE} ${CALENDAR_SCOPE}`,
           access_type: "offline", // ask for a refresh token
           prompt: "consent", // force re-consent so the refresh token is returned
         },

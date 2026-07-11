@@ -1,9 +1,18 @@
 // Minimal Gmail client — hand-rolled over fetch to keep the dependency surface
-// small (brief §5). Read-only usage: watch/stop, history.list, messages.get. We
-// never send or scrape. Pure helpers (decode/parse/match) are exported for tests.
+// small (brief §5). Reads: watch/stop, history.list, messages.get. Writes: only
+// messages.send, and only when a human clicks Send in the composer — slid never
+// sends on its own and never scrapes. Pure helpers (decode/parse/match/MIME) are
+// exported for tests.
+
+import { randomBytes } from "node:crypto";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+const GMAIL_UPLOAD = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
+
+/** Gmail rejects a plain messages.send body over ~5 MB; above this we switch to
+ *  the resumable/multipart media-upload endpoint. */
+const SIMPLE_SEND_LIMIT = 5 * 1024 * 1024;
 
 // ---- Pub/Sub push envelope ------------------------------------------------
 
@@ -263,6 +272,162 @@ export async function listAddedMessages(
   } while (pageToken);
   const seen = new Set<string>();
   return out.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+}
+
+// ---- Outbound: MIME building (pure) ---------------------------------------
+
+export type MailAttachment = { filename: string; mimeType: string; content: Buffer };
+
+export type MimeInput = {
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+  inReplyTo?: string | null;
+  references?: string | null;
+  attachments?: MailAttachment[];
+};
+
+/** RFC-2047 encode a header value when it isn't plain ASCII (names, subjects). */
+export function encodeHeaderValue(value: string): string {
+  const ascii = Buffer.from(value, "utf8").every((b) => b < 128);
+  return ascii ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
+}
+
+/** base64 wrapped at 76 chars, as RFC 2045 requires for transport. */
+function wrapBase64(b64: string): string {
+  return (b64.match(/.{1,76}/g) ?? []).join("\r\n");
+}
+
+/**
+ * Build a complete RFC-822 message. `multipart/mixed` when there are attachments,
+ * otherwise a single text/plain part. Body and files are base64-encoded so UTF-8
+ * and binary survive transport intact.
+ */
+export function buildMimeMessage(input: MimeInput): Buffer {
+  const attachments = input.attachments ?? [];
+  const headers = [
+    `From: ${input.from}`,
+    `To: ${input.to}`,
+    `Subject: ${encodeHeaderValue(input.subject)}`,
+  ];
+  if (input.inReplyTo) headers.push(`In-Reply-To: ${input.inReplyTo}`);
+  if (input.references) headers.push(`References: ${input.references}`);
+  headers.push("MIME-Version: 1.0");
+
+  const bodyB64 = wrapBase64(Buffer.from(input.text, "utf8").toString("base64"));
+
+  if (attachments.length === 0) {
+    headers.push('Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64");
+    return Buffer.from(`${headers.join("\r\n")}\r\n\r\n${bodyB64}\r\n`, "utf8");
+  }
+
+  const boundary = `slid_${randomBytes(12).toString("hex")}`;
+  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+
+  const parts: Buffer[] = [
+    Buffer.from(`${headers.join("\r\n")}\r\n\r\n`, "utf8"),
+    Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Type: text/plain; charset="UTF-8"\r\n` +
+        `Content-Transfer-Encoding: base64\r\n\r\n${bodyB64}\r\n`,
+      "utf8",
+    ),
+  ];
+  for (const a of attachments) {
+    const name = encodeHeaderValue(a.filename);
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Type: ${a.mimeType}; name="${name}"\r\n` +
+          `Content-Disposition: attachment; filename="${name}"\r\n` +
+          `Content-Transfer-Encoding: base64\r\n\r\n`,
+        "utf8",
+      ),
+      Buffer.from(`${wrapBase64(a.content.toString("base64"))}\r\n`, "utf8"),
+    );
+  }
+  parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  return Buffer.concat(parts);
+}
+
+/** The reply headers for threading onto an existing conversation: a `Re:` subject,
+ *  plus In-Reply-To / References pointing at the newest message in the thread. */
+export function replyHeaders(
+  subject: string | null,
+  messageId: string | null,
+  references: string | null,
+): { subject: string; inReplyTo: string | null; references: string | null } {
+  const base = (subject ?? "").trim();
+  const re = base && !/^re:/i.test(base) ? `Re: ${base}` : base || "(no subject)";
+  const refs = [references, messageId].filter(Boolean).join(" ").trim() || null;
+  return { subject: re, inReplyTo: messageId, references: refs };
+}
+
+// ---- Outbound: network ----------------------------------------------------
+
+/** Newest message's Subject / Message-ID / References, for replying in-thread. */
+export async function getThreadReplyHeaders(
+  accessToken: string,
+  threadId: string,
+): Promise<{ subject: string | null; messageId: string | null; references: string | null }> {
+  type ThreadResp = { messages?: { payload?: { headers?: { name: string; value: string }[] } }[] };
+  const q = new URLSearchParams({ format: "metadata" });
+  for (const h of ["Subject", "Message-ID", "References"]) q.append("metadataHeaders", h);
+  const json = await gapi<ThreadResp>(accessToken, `/threads/${threadId}?${q.toString()}`);
+  const last = (json.messages ?? []).at(-1);
+  const header = (name: string) =>
+    last?.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? null;
+  return { subject: header("subject"), messageId: header("message-id"), references: header("references") };
+}
+
+/**
+ * Send a prepared MIME message. Small messages go through messages.send; anything
+ * over ~5 MB (i.e. with real attachments) goes through the media-upload endpoint,
+ * which is what lets us carry files up to Gmail's ~25 MB ceiling.
+ * `threadId` threads the send onto an existing conversation.
+ */
+export async function sendGmailMessage(
+  accessToken: string,
+  mime: Buffer,
+  threadId?: string | null,
+): Promise<{ id: string; threadId: string }> {
+  if (mime.byteLength < SIMPLE_SEND_LIMIT) {
+    const body: Record<string, unknown> = { raw: mime.toString("base64url") };
+    if (threadId) body.threadId = threadId;
+    return gapi<{ id: string; threadId: string }>(accessToken, "/messages/send", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  const boundary = `slid_up_${randomBytes(10).toString("hex")}`;
+  const meta = JSON.stringify(threadId ? { threadId } : {});
+  const payload = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
+        `--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`,
+      "utf8",
+    ),
+    mime,
+    Buffer.from(`\r\n--${boundary}--\r\n`, "utf8"),
+  ]);
+
+  const res = await fetch(`${GMAIL_UPLOAD}/messages/send?uploadType=multipart`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "content-type": `multipart/related; boundary=${boundary}`,
+    },
+    body: new Uint8Array(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    const err = new Error(`gmail send -> ${res.status}: ${body.slice(0, 300)}`);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
+  }
+  return res.json() as Promise<{ id: string; threadId: string }>;
 }
 
 /** Fetch one message's headers + real body text. Reads the caller's OWN inbound

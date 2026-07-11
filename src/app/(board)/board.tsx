@@ -11,6 +11,7 @@ import { COMMAND_HELP, parseCommand } from "@/lib/journal-commands";
 import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
 import TasksView from "./tasks-view";
+import EmailComposer from "./email-composer";
 import { CalendarAgenda, CalendarPicker } from "./calendar-popup";
 import Palette from "./palette";
 import ImportModal from "./import-modal";
@@ -969,6 +970,16 @@ function CardExpand({
   const snoozedUntil = isSnoozed(contact, now) ? contact.snooze_until : null;
   const cmd = parseCommand(draft, now);
   const draftWarning = !cmd && draft.trim().length > 20 ? checkTemplated(draft) : null;
+  // Emailable cards get the second block: a real composer. LinkedIn-only cards
+  // keep the copy-paste draft in the AI panel.
+  const showCompose = !!contact.email;
+
+  function refreshJournal() {
+    fetch(`/api/journal?contactId=${contact.id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setEvents(d.events ?? []))
+      .catch(() => {});
+  }
 
   // Grow the card out of the tile that was clicked (FLIP): start scaled+shifted
   // to the tile's rect, animate to its natural centered size. Plain fade/scale
@@ -1076,7 +1087,11 @@ function CardExpand({
     <>
       <div className={styles.overlay} onClick={onClose} />
       <div className={styles.cardExpandWrap} onClick={onClose}>
-        <div className={styles.cardExpand} ref={cardRef} onClick={(e) => e.stopPropagation()}>
+        <div
+          className={`${styles.cardExpand} ${showCompose ? styles.cardExpandWide : ""}`}
+          ref={cardRef}
+          onClick={(e) => e.stopPropagation()}
+        >
         <div className={styles.drawerHead}>
           <button className={styles.drawerClose} onClick={onClose} aria-label="Close">
             ✕
@@ -1089,6 +1104,7 @@ function CardExpand({
           </div>
         </div>
 
+        <div className={styles.cardCols}>
         <div className={styles.drawerBody}>
           <p className="eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
             <span>digest · {meta.label.toLowerCase()}</span>
@@ -1155,6 +1171,7 @@ function CardExpand({
           <AIPanel
             contact={contact}
             canWrite={canWrite}
+            hideDrafts={showCompose}
             onAcceptStage={onAcceptStage}
             onContactUpdate={onEvent}
           />
@@ -1176,6 +1193,20 @@ function CardExpand({
               </div>
             ))}
           </div>
+        </div>
+
+        {showCompose && (
+          <div className={styles.cardCompose}>
+            <EmailComposer
+              contact={contact}
+              canWrite={canWrite}
+              onSent={(c) => {
+                onEvent(c);
+                refreshJournal();
+              }}
+            />
+          </div>
+        )}
         </div>
 
         {canWrite && (

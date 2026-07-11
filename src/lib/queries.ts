@@ -110,6 +110,22 @@ export async function setTags(
   });
 }
 
+/** Cache the Gmail thread a card now belongs to (set after we send the first
+ *  message), so their reply is matched back to this card by the webhook. */
+export async function setGmailThread(
+  session: AppSession,
+  contactId: string,
+  threadId: string,
+): Promise<Contact | null> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<Contact>(
+      `UPDATE contact SET gmail_thread_id = $2 WHERE id = $1 RETURNING ${CONTACT_COLS}`,
+      [contactId, threadId],
+    );
+    return res.rows[0] ?? null;
+  });
+}
+
 /** Mark a card read (clears the unread flag). No-op for non-owners. */
 export async function markRead(session: AppSession, contactId: string): Promise<void> {
   await withUser(identity(session), async (client) => {

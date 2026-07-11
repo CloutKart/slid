@@ -113,6 +113,19 @@ export type SearchFilter = {
 
 export type Template = { id: string; name: string; body: string; created_at: string };
 
+/** A file staged for an outbound email. Bytes live in Supabase Storage; this is
+ *  just the metadata + path. */
+export type Attachment = {
+  id: string;
+  contact_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  storage_path: string;
+  sent: boolean;
+  created_at: string;
+};
+
 export type ChannelStat = {
   channel: Channel;
   total: number;
