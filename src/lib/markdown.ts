@@ -28,7 +28,11 @@ function inlineHtml(s: string): string {
 const OL = /^\s*\d+[.)]\s+(.*)$/;
 const UL = /^\s*[-*•]\s+(.*)$/; // requires the space, so "**bold**" is never a bullet
 
-/** Render Markdown as email-safe HTML (inline styles — mail clients ignore <style>). */
+/**
+ * Render Markdown to bare HTML — no colour/font wrapper, so it inherits whatever
+ * theme it's dropped into. This is what the in-app preview uses (slid is dark;
+ * baking in an email's near-black text would make it invisible).
+ */
 export function mdToHtml(md: string): string {
   const out: string[] = [];
   let list: "ul" | "ol" | null = null;
@@ -64,11 +68,19 @@ export function mdToHtml(md: string): string {
     }
   }
   closeList();
+  return out.join("\n");
+}
 
+/**
+ * The version we actually SEND. Mail clients strip <style> tags, so the font and
+ * colour have to be inline — and they assume the light background of an inbox.
+ * Never use this for the in-app preview (see mdToHtml).
+ */
+export function mdToEmailHtml(md: string): string {
   return (
     '<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;' +
     'font-size:14px;line-height:1.55;color:#111">' +
-    out.join("\n") +
+    mdToHtml(md) +
     "</div>"
   );
 }

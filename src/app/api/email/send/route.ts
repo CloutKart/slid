@@ -14,7 +14,7 @@ import {
   type MailAttachment,
 } from "@/lib/gmail";
 import { addEvent, getBoard, moveCard, setGmailThread } from "@/lib/queries";
-import { mdToHtml, mdToPlain } from "@/lib/markdown";
+import { mdToEmailHtml, mdToPlain } from "@/lib/markdown";
 import type { Identity } from "@/lib/db";
 
 // POST /api/email/send — send a real email from the user's connected Gmail.
@@ -86,7 +86,7 @@ export async function POST(req: Request): Promise<NextResponse> {
       to: input.to,
       subject,
       text: plain,
-      html: mdToHtml(input.body),
+      html: mdToEmailHtml(input.body),
       inReplyTo,
       references,
       attachments,
