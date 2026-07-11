@@ -9,7 +9,9 @@
 .header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 16px;
+  row-gap: 8px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--border);
   flex: none;
@@ -92,7 +94,7 @@
   padding: 0 4px;
   border-radius: 8px;
   background: var(--accent);
-  color: #0b0a09;
+  color: var(--canvas);
   font-size: 10px;
   line-height: 16px;
   text-align: center;
@@ -107,6 +109,7 @@
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
   z-index: 40;
 }
 .bellItem {
@@ -133,6 +136,30 @@
 .bellFoot {
   padding: 10px 12px;
   border-top: 1px solid var(--border-soft);
+}
+
+/* ··· overflow menu rows */
+.menuItem {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  background: transparent;
+  cursor: pointer;
+  color: var(--fg);
+}
+.menuItem:hover { background: var(--panel-2); }
+form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
+.menuStatus {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Snoozed menu item (name + wake button) */
@@ -249,7 +276,7 @@
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(0, 0, 0, 0.62);
   z-index: 50;
 }
 /* Expanded card: the clicked tile grows into a large centered card. */
@@ -268,7 +295,7 @@
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -821,7 +848,7 @@
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
   padding: 16px;
 }
 .calHead {
@@ -1047,7 +1074,7 @@
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(0, 0, 0, 0.62);
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -1100,7 +1127,7 @@
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.62);
 }
 .modalCard {
   width: min(420px, 100%);

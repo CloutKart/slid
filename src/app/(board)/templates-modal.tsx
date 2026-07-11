@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { Template } from "@/lib/types";
 import { checkTemplated } from "@/lib/guardrail";
+import { useEscape } from "./use-escape";
 import styles from "./board.module.css";
 
 function Warning({ text }: { text: string }) {
@@ -24,6 +25,7 @@ export default function TemplatesModal({
   onInsert: (body: string) => void;
   initialBody?: string;
 }) {
+  useEscape(true, onClose);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [name, setName] = useState("");
   const [body, setBody] = useState(initialBody);

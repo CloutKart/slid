@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { toast } from "./toast";
+import { useEscape } from "./use-escape";
 import styles from "./board.module.css";
 
 export default function ImportModal({
@@ -10,6 +12,7 @@ export default function ImportModal({
   onClose: () => void;
   onImported: () => void;
 }) {
+  useEscape(true, onClose);
   const [csv, setCsv] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ created: number; skipped: number; errors: string[] } | null>(null);
@@ -26,7 +29,10 @@ export default function ImportModal({
       if (res.ok) {
         const d = await res.json();
         setResult(d);
-        if (d.created > 0) onImported();
+        if (d.created > 0) {
+          onImported();
+          toast(`imported ${d.created} lead${d.created === 1 ? "" : "s"} ✓`);
+        }
       }
     } finally {
       setBusy(false);

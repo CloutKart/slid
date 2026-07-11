@@ -5,6 +5,8 @@ import type { AttachmentPreview, Contact, Draft, DraftTone } from "@/lib/types";
 import { countdownTo } from "@/lib/followup";
 import { checkTemplated } from "@/lib/guardrail";
 import { mdToHtml } from "@/lib/markdown";
+import { toast } from "./toast";
+import { useEscape } from "./use-escape";
 import styles from "./board.module.css";
 
 // The card's right-hand block: take an AI draft, edit it, attach files, and send
@@ -72,6 +74,8 @@ export default function EmailComposer({
   const [refineInput, setRefineInput] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Esc closes the image lightbox before the card itself (layer stack).
+  useEscape(!!lightbox, () => setLightbox(null));
   const fileRef = useRef<HTMLInputElement>(null);
   const seeded = useRef(false);
   // Mirror of `files` so the unmount cleanup can revoke blob URLs without
@@ -257,6 +261,7 @@ export default function EmailComposer({
         return;
       }
       setStatus(isReply ? "Replied ✓" : "Sent ✓");
+      toast(`sent to ${contact.name} ✓`);
       setBody("");
       setSubject("");
       setFiles([]);

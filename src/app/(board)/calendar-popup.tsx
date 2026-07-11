@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { Contact } from "@/lib/types";
+import { useEscape } from "./use-escape";
 import styles from "./board.module.css";
 
 // Bespoke, terminal-styled calendar. Hand-rolled with `Date` — no date library
@@ -100,6 +101,7 @@ export function CalendarPicker({
   onCancel: () => void;
   onConfirm: (d: Date) => void;
 }) {
+  useEscape(true, onCancel);
   const [month, setMonth] = useState(startOfMonth(initial ?? new Date()));
   const [day, setDay] = useState<Date | null>(initial ?? null);
   const [time, setTime] = useState(initial ? hhmm(initial) : "10:00");
@@ -173,6 +175,7 @@ export function CalendarAgenda({
   onClose: () => void;
   onOpen: (id: string) => void;
 }) {
+  useEscape(true, onClose);
   const today = new Date();
   const [month, setMonth] = useState(startOfMonth(today));
   const [day, setDay] = useState<Date>(today);

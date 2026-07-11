@@ -6,6 +6,8 @@ import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/
 import { STAGES } from "@/lib/types";
 import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type NotificationItem, type TodayBuckets } from "@/lib/followup";
 import { subscribeToPush, hasLocalPushSubscription } from "./push-client";
+import { useEscape } from "./use-escape";
+import { toast, Toasts } from "./toast";
 import { checkTemplated } from "@/lib/guardrail";
 import { COMMAND_HELP, parseCommand } from "@/lib/journal-commands";
 import AIPanel from "./ai-panel";
@@ -54,10 +56,10 @@ const STAGE_META: Record<Stage, { label: string; num: string; tick: string }> = 
 };
 
 const HEALTH_META: Record<Health, { label: string; color: string }> = {
-  active: { label: "active", color: "#6f9e6a" },
-  warm: { label: "warm", color: "#c9974a" },
-  cold: { label: "cold", color: "#5f8fc4" },
-  dormant: { label: "dormant", color: "#7a726a" },
+  active: { label: "active", color: "var(--health-active)" },
+  warm: { label: "warm", color: "var(--health-warm)" },
+  cold: { label: "cold", color: "var(--health-cold)" },
+  dormant: { label: "dormant", color: "var(--health-dormant)" },
 };
 
 const HEALTH_ORDER: Health[] = ["active", "warm", "cold", "dormant"];
@@ -177,6 +179,7 @@ export default function Board({
   const [showPalette, setShowPalette] = useState(false);
   const [showAgenda, setShowAgenda] = useState(false);
   const [showVoice, setShowVoice] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   const [ownerTasks, setOwnerTasks] = useState<OwnerTask[]>([]);
   const [pushState, setPushState] = useState<"unknown" | "off" | "on" | "unavailable">("unknown");
   const [pushError, setPushError] = useState<string | null>(null);
@@ -416,6 +419,22 @@ export default function Board({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Header popovers (bell / zzz / ···) close on Escape and on any click outside.
+  useEscape(showBell, () => setShowBell(false));
+  useEscape(showSnoozed, () => setShowSnoozed(false));
+  useEscape(showMore, () => setShowMore(false));
+  useEffect(() => {
+    if (!showBell && !showSnoozed && !showMore) return;
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement).closest?.("[data-pop]")) return;
+      setShowBell(false);
+      setShowSnoozed(false);
+      setShowMore(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showBell, showSnoozed, showMore]);
+
   async function enableGmail() {
     setGmailBusy(true);
     try {
@@ -458,7 +477,7 @@ export default function Board({
             className={view === "tasks" ? styles.viewActive : styles.viewBtn}
             onClick={() => setView("tasks")}
           >
-            tasks
+            tasks{ownerTasks.filter((t) => !t.done).length > 0 ? ` · ${ownerTasks.filter((t) => !t.done).length}` : ""}
           </button>
           <button
             className={view === "stats" ? styles.viewActive : styles.viewBtn}
@@ -473,25 +492,22 @@ export default function Board({
         <div className={styles.headerControls}>
           {!canWrite && <span className={styles.readonlyPill}>read-only</span>}
 
+          {/* Only actionable gmail states live in the header; the healthy
+              "gmail live ✓" status moved into the ··· menu. */}
           {canWrite &&
             gmail &&
-            (gmail.connected ? (
-              gmail.watching ? (
-                <span className={styles.readonlyPill} title={gmail.email ?? undefined}>
-                  gmail live ✓
-                </span>
-              ) : (
-                <button className="btn" disabled={gmailBusy} onClick={enableGmail}>
-                  {gmailBusy ? "enabling…" : "enable gmail replies"}
-                </button>
-              )
-            ) : (
+            !gmail.connected && (
               <form action={onReconnect}>
                 <button className="btn" type="submit">
                   connect gmail
                 </button>
               </form>
-            ))}
+            )}
+          {canWrite && gmail?.connected && !gmail.watching && (
+            <button className="btn" disabled={gmailBusy} onClick={enableGmail}>
+              {gmailBusy ? "enabling…" : "enable gmail replies"}
+            </button>
+          )}
 
           {session.role === "founder" && team.length > 0 && (
             <select
@@ -510,7 +526,7 @@ export default function Board({
           )}
 
           {canWrite && snoozed.length > 0 && (
-            <div className={styles.bellWrap}>
+            <div className={styles.bellWrap} data-pop>
               <button className={styles.bell} onClick={() => setShowSnoozed((s) => !s)}>
                 zzz {snoozed.length}
               </button>
@@ -540,7 +556,7 @@ export default function Board({
             </div>
           )}
 
-          <div className={styles.bellWrap}>
+          <div className={styles.bellWrap} data-pop>
             <button
               className={styles.bell}
               onClick={() => setShowBell((s) => !s)}
@@ -593,34 +609,70 @@ export default function Board({
           </button>
 
           {canWrite && (
-            <button className="btn" onClick={() => setShowImport(true)} title="Import CSV">
-              import
-            </button>
-          )}
-
-          {canWrite && (
-            <button className="btn" onClick={() => setShowVoice(true)} title="Teach the AI how you write">
-              voice
-            </button>
-          )}
-
-          {canWrite && (
-            <button className="btn" onClick={() => setShowCapture(true)} title="LinkedIn capture setup">
-              capture
-            </button>
-          )}
-
-          {canWrite && (
             <button className="btn btn--primary" onClick={() => setShowAdd(true)}>
               + outreach
             </button>
           )}
 
-          <form action={onSignOut}>
-            <button type="submit" className="btn">
-              logout
+          {/* Everything you don't need daily lives here. */}
+          <div className={styles.bellWrap} data-pop>
+            <button
+              className={styles.bell}
+              onClick={() => setShowMore((s) => !s)}
+              aria-label="More"
+              title="More"
+            >
+              ···
             </button>
-          </form>
+            {showMore && (
+              <div className={styles.bellMenu}>
+                {canWrite && gmail?.connected && gmail.watching && (
+                  <div className={styles.menuStatus}>
+                    gmail live ✓{gmail.email ? ` · ${gmail.email}` : ""}
+                  </div>
+                )}
+                {canWrite && (
+                  <button
+                    className={styles.menuItem}
+                    onClick={() => {
+                      setShowImport(true);
+                      setShowMore(false);
+                    }}
+                  >
+                    import csv
+                  </button>
+                )}
+                {canWrite && (
+                  <button
+                    className={styles.menuItem}
+                    onClick={() => {
+                      setShowVoice(true);
+                      setShowMore(false);
+                    }}
+                    title="Teach the AI how you write"
+                  >
+                    your voice
+                  </button>
+                )}
+                {canWrite && (
+                  <button
+                    className={styles.menuItem}
+                    onClick={() => {
+                      setShowCapture(true);
+                      setShowMore(false);
+                    }}
+                  >
+                    linkedin capture
+                  </button>
+                )}
+                <form action={onSignOut}>
+                  <button type="submit" className={styles.menuItem}>
+                    logout
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -867,6 +919,7 @@ function NotifGroup({
 /* ---------------- LinkedIn capture settings ---------------- */
 
 function CaptureModal({ onClose }: { onClose: () => void }) {
+  useEscape(true, onClose);
   const [token, setToken] = useState<string | null>(null);
   const [endpoint] = useState(() =>
     typeof window === "undefined" ? "" : `${window.location.origin}/api/linkedin`,
@@ -980,6 +1033,9 @@ function CardExpand({
   const [tagInput, setTagInput] = useState("");
   const [showTemplates, setShowTemplates] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Esc closes the card — unless a nested layer (picker, templates, lightbox)
+  // is open; those registered later, so the stack closes them first.
+  useEscape(true, onClose);
   const snoozedUntil = isSnoozed(contact, now) ? contact.snooze_until : null;
   const cmd = parseCommand(draft, now);
   const draftWarning = !cmd && draft.trim().length > 20 ? checkTemplated(draft) : null;
@@ -1364,6 +1420,7 @@ function AddModal({
   onClose: () => void;
   onCreated: (c: Contact) => void;
 }) {
+  useEscape(true, onClose);
   const [name, setName] = useState("");
   const [company, setCompany] = useState("");
   const [roleTitle, setRoleTitle] = useState("");
@@ -1554,7 +1611,7 @@ function TodayView({
       />
       <TodaySection
         title="quiet leads"
-        tint="#7a726a"
+        tint="var(--health-dormant)"
         items={buckets.quiet}
         now={now}
         onOpen={onOpen}

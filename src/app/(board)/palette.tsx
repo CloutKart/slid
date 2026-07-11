@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { SearchHit } from "@/lib/types";
+import { useEscape } from "./use-escape";
 import styles from "./board.module.css";
 
 type Command = { label: string; run: () => void };
@@ -20,6 +21,7 @@ export default function Palette({
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  useEscape(true, onClose);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -51,7 +53,6 @@ export default function Palette({
           placeholder="Search contacts + journal, or jump to…"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => e.key === "Escape" && onClose()}
         />
         <div className={styles.paletteList}>
           {shownCommands.map((c) => (

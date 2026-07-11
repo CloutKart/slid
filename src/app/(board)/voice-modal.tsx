@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useEscape } from "./use-escape";
 import styles from "./board.module.css";
 
 // "Your voice" — the single biggest lever on drafts not reading like a robot.
@@ -8,6 +9,7 @@ import styles from "./board.module.css";
 // register, sentence length and sign-off instead of defaulting to LLM-house-style.
 
 export default function VoiceModal({ onClose }: { onClose: () => void }) {
+  useEscape(true, onClose);
   const [signoff, setSignoff] = useState("");
   const [samples, setSamples] = useState("");
   const [busy, setBusy] = useState(false);
