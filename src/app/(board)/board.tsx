@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
 import { STAGES } from "@/lib/types";
@@ -131,6 +131,14 @@ function snoozePresets(): { label: string; until: Date }[] {
   ];
 }
 
+function wait(ms: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+}
+
+function waitLayout() {
+  return new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+}
+
 function usePrefersReducedMotion(): boolean {
   const [reduce, setReduce] = useState(false);
   useEffect(() => {
@@ -185,6 +193,9 @@ export default function Board({
   const [pushError, setPushError] = useState<string | null>(null);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [healthFilter, setHealthFilter] = useState<Health | null>(null);
+  const [choreoHideId, setChoreoHideId] = useState<string | null>(null);
+  const [highlightStage, setHighlightStage] = useState<Stage | null>(null);
+  const choreoSkipFlipRef = useRef<string | null>(null);
 
   const canWrite = viewOwner === session.userId;
   const now = useNow();
@@ -207,6 +218,10 @@ export default function Board({
       present.add(id);
       const next = el.getBoundingClientRect();
       const prev = prevRects.current.get(id);
+      if (choreoSkipFlipRef.current === id) {
+        prevRects.current.set(id, next);
+        return;
+      }
       if (prev && !reduceMotion) {
         const dx = prev.left - next.left;
         const dy = prev.top - next.top;
@@ -719,7 +734,9 @@ export default function Board({
           return (
             <section
               key={stage}
-              className={`${styles.column} ${overStage === stage ? styles.columnOver : ""}`}
+              className={`${styles.column} ${overStage === stage ? styles.columnOver : ""} ${
+                highlightStage === stage ? styles.columnHighlight : ""
+              }`}
               onDragOver={(e) => {
                 if (!canWrite || !draggingId) return;
                 e.preventDefault();
@@ -754,6 +771,7 @@ export default function Board({
                       styles.card,
                       canWrite ? styles.cardDrag : "",
                       draggingId === c.id ? styles.cardDragging : "",
+                      choreoHideId === c.id ? styles.cardChoreoHidden : "",
                     ].join(" ")}
                   >
                     <div className={styles.cardTop}>
@@ -816,6 +834,8 @@ export default function Board({
           canWrite={canWrite}
           now={now}
           originRect={openRect}
+          boardRef={boardRef}
+          boardVisible={view === "board"}
           onClose={() => {
             setOpenId(null);
             setOpenRect(null);
@@ -823,6 +843,28 @@ export default function Board({
           onAdvance={() => advance(openContact.id)}
           onEvent={upsertContact}
           onAcceptStage={(stage) => moveStage(openContact.id, stage)}
+          onChoreoStart={(id, stage) => {
+            choreoSkipFlipRef.current = id;
+            setChoreoHideId(id);
+            setHighlightStage(stage);
+            window.setTimeout(() => setHighlightStage(null), 700);
+          }}
+          onChoreoEnd={(id) => {
+            choreoSkipFlipRef.current = null;
+            setChoreoHideId(null);
+            if (!reduceMotion) {
+              requestAnimationFrame(() => {
+                const tile = boardRef.current?.querySelector<HTMLElement>(`[data-card-id="${id}"]`);
+                tile?.animate(
+                  [
+                    { transform: "scale(1.05)", boxShadow: "0 0 0 1px var(--accent)" },
+                    { transform: "scale(1)", boxShadow: "0 0 0 0px transparent" },
+                  ],
+                  { duration: 360, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+                );
+              });
+            }
+          }}
           onSnooze={snooze}
           onUnsnooze={unsnooze}
           onScheduleMeeting={scheduleMeeting}
@@ -1003,10 +1045,14 @@ function CardExpand({
   canWrite,
   now,
   originRect,
+  boardRef,
+  boardVisible,
   onClose,
   onAdvance,
   onEvent,
   onAcceptStage,
+  onChoreoStart,
+  onChoreoEnd,
   onSnooze,
   onUnsnooze,
   onScheduleMeeting,
@@ -1017,10 +1063,14 @@ function CardExpand({
   canWrite: boolean;
   now: number;
   originRect: DOMRect | null;
+  boardRef: RefObject<HTMLDivElement | null>;
+  boardVisible: boolean;
   onClose: () => void;
   onAdvance: () => void;
   onEvent: (c: Contact) => void;
   onAcceptStage: (stage: Stage) => void;
+  onChoreoStart: (id: string, stage: Stage) => void;
+  onChoreoEnd: (id: string) => void;
   onSnooze: (id: string, until: Date) => void;
   onUnsnooze: (id: string) => void;
   onScheduleMeeting: (id: string, at: Date | null) => void;
@@ -1033,9 +1083,11 @@ function CardExpand({
   const [tagInput, setTagInput] = useState("");
   const [showTemplates, setShowTemplates] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [accepting, setAccepting] = useState<Stage | null>(null);
+  const [choreoBusy, setChoreoBusy] = useState(false);
   // Esc closes the card — unless a nested layer (picker, templates, lightbox)
   // is open; those registered later, so the stack closes them first.
-  useEscape(true, onClose);
+  useEscape(!choreoBusy, onClose);
   const snoozedUntil = isSnoozed(contact, now) ? contact.snooze_until : null;
   const cmd = parseCommand(draft, now);
   const draftWarning = !cmd && draft.trim().length > 20 ? checkTemplated(draft) : null;
@@ -1063,6 +1115,7 @@ function CardExpand({
   // to the tile's rect, animate to its natural centered size. Plain fade/scale
   // when there's no origin tile or motion is reduced.
   const cardRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const reduceMotion = usePrefersReducedMotion();
   useLayoutEffect(() => {
     const el = cardRef.current;
@@ -1082,6 +1135,96 @@ function CardExpand({
       easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
     });
   }, [originRect, reduceMotion]);
+
+  /** Accept stage → suggestion pulse → board update → reverse-FLIP → toast → done. */
+  async function handleAcceptStage(stage: Stage) {
+    if (choreoBusy) return;
+    setChoreoBusy(true);
+    setAccepting(stage);
+
+    const label = STAGE_META[stage].label.toLowerCase();
+
+    if (reduceMotion) {
+      onChoreoStart(contact.id, stage);
+      onAcceptStage(stage);
+      onChoreoEnd(contact.id);
+      toast(`moved to ${label} ✓`);
+      onClose();
+      setChoreoBusy(false);
+      return;
+    }
+
+    // 1. Suggestion acknowledges the choice.
+    await wait(200);
+
+    // 2. Optimistic board move; hide the tile so it won't double-render.
+    onChoreoStart(contact.id, stage);
+    onAcceptStage(stage);
+    await waitLayout();
+
+    const el = cardRef.current;
+    const overlay = overlayRef.current;
+    if (!el) {
+      onChoreoEnd(contact.id);
+      toast(`moved to ${label} ✓`);
+      onClose();
+      setChoreoBusy(false);
+      return;
+    }
+
+    // 3. Fly the expanded card back to its tile in the new column.
+    const tile =
+      boardVisible && boardRef.current
+        ? boardRef.current.querySelector<HTMLElement>(`[data-card-id="${contact.id}"]`)
+        : null;
+    const targetRect = tile?.getBoundingClientRect() ?? originRect;
+    const current = el.getBoundingClientRect();
+
+    const anims: Promise<unknown>[] = [];
+
+    if (targetRect) {
+      const dx = targetRect.left + targetRect.width / 2 - (current.left + current.width / 2);
+      const dy = targetRect.top + targetRect.height / 2 - (current.top + current.height / 2);
+      const sx = targetRect.width / current.width;
+      const sy = targetRect.height / current.height;
+      anims.push(
+        el
+          .animate(
+            [
+              { transform: "none", opacity: 1 },
+              { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, opacity: 0.25 },
+            ],
+            { duration: 300, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" },
+          )
+          .finished,
+      );
+    } else {
+      anims.push(
+        el
+          .animate(
+            [{ transform: "none", opacity: 1 }, { transform: "scale(0.94)", opacity: 0 }],
+            { duration: 220, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "forwards" },
+          )
+          .finished,
+      );
+    }
+
+    if (overlay) {
+      anims.push(
+        overlay
+          .animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, easing: "ease-out", fill: "forwards" })
+          .finished,
+      );
+    }
+
+    await Promise.all(anims);
+
+    // 4. Reveal tile, confirm, close.
+    onChoreoEnd(contact.id);
+    toast(`moved to ${label} ✓`);
+    onClose();
+    setChoreoBusy(false);
+  }
 
   useEffect(() => {
     let active = true;
@@ -1163,15 +1306,21 @@ function CardExpand({
 
   return (
     <>
-      <div className={styles.overlay} onClick={onClose} />
-      <div className={styles.cardExpandWrap} onClick={onClose}>
+      <div
+        className={styles.overlay}
+        ref={overlayRef}
+        onClick={choreoBusy ? undefined : onClose}
+      />
+      <div className={styles.cardExpandWrap} onClick={choreoBusy ? undefined : onClose}>
         <div
-          className={`${styles.cardExpand} ${showCompose ? styles.cardExpandWide : ""}`}
+          className={`${styles.cardExpand} ${showCompose ? styles.cardExpandWide : ""} ${
+            choreoBusy ? styles.cardExpandChoreo : ""
+          }`}
           ref={cardRef}
           onClick={(e) => e.stopPropagation()}
         >
         <div className={styles.drawerHead}>
-          <button className={styles.drawerClose} onClick={onClose} aria-label="Close">
+          <button className={styles.drawerClose} onClick={onClose} aria-label="Close" disabled={choreoBusy}>
             ✕
           </button>
           <div className={styles.cardName} style={{ fontSize: 18 }}>
@@ -1184,14 +1333,18 @@ function CardExpand({
 
         <div className={styles.cardCols}>
         <div className={styles.drawerBody}>
-          <p className="eyebrow" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}>
-            <span>digest · {meta.label.toLowerCase()}</span>
-            <span
-              className={styles.healthDot}
-              style={{ background: HEALTH_META[relationshipHealth(contact, now)].color }}
-            />
-            <span>{HEALTH_META[relationshipHealth(contact, now)].label}</span>
-          </p>
+          <p className={styles.colLabel}>context</p>
+
+          <div className={styles.digestMeta}>
+            <p className="eyebrow" style={{ marginBottom: 0, display: "flex", alignItems: "center", gap: 6 }}>
+              <span>digest · {meta.label.toLowerCase()}</span>
+              <span
+                className={styles.healthDot}
+                style={{ background: HEALTH_META[relationshipHealth(contact, now)].color }}
+              />
+              <span>{HEALTH_META[relationshipHealth(contact, now)].label}</span>
+            </p>
+          </div>
           <div className={styles.digestBlock}>{digestOf(contact)}</div>
 
           <div className={styles.tagEditor}>
@@ -1224,52 +1377,92 @@ function CardExpand({
             )}
           </div>
 
-          {contact.next_meeting_at && (
-            <div className={styles.meetingStrip}>
-              <span className="eyebrow" style={{ marginBottom: 0 }}>
-                meeting prep
-              </span>
-              <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
-                {new Date(contact.next_meeting_at).toLocaleString()}
-              </span>
-              <span className={styles.countdown}>{countdownTo(contact.next_meeting_at, now)}</span>
-              {contact.next_meeting_link && (
-                <a
-                  className="btn btn--primary"
-                  href={contact.next_meeting_link}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  join
-                </a>
-              )}
-            </div>
-          )}
-
           <AIPanel
             contact={contact}
             canWrite={canWrite}
+            now={now}
             hideDrafts={showCompose}
-            onAcceptStage={onAcceptStage}
+            acceptingStage={accepting}
+            onAcceptStage={handleAcceptStage}
             onContactUpdate={onEvent}
           />
 
-          <p className="eyebrow" style={{ marginBottom: 6 }}>
-            journal
-          </p>
-          <div className={styles.timeline}>
-            {events.length === 0 && <div className={styles.bellEmpty}>No events yet.</div>}
-            {events.map((e) => (
-              <div key={e.id} className={styles.event}>
-                <div>
-                  <div className={styles.eventKind}>{e.kind}</div>
-                  <div className={styles.eventTime}>
-                    {new Date(e.occurred_at).toLocaleString()}
+          <div className={styles.journalSection}>
+            <p className="eyebrow" style={{ marginBottom: 6 }}>
+              journal
+            </p>
+            <div className={styles.timeline}>
+              {events.length === 0 && <div className={styles.bellEmpty}>No events yet.</div>}
+              {events.map((e) => (
+                <div key={e.id} className={styles.event}>
+                  <div>
+                    <div className={styles.eventKind}>{e.kind}</div>
+                    <div className={styles.eventTime}>
+                      {new Date(e.occurred_at).toLocaleString()}
+                    </div>
                   </div>
+                  <div className={styles.eventBody}>{e.body}</div>
                 </div>
-                <div className={styles.eventBody}>{e.body}</div>
+              ))}
+            </div>
+
+            {canWrite && (
+              <div className={styles.journalContinue}>
+                <p className="eyebrow" style={{ marginBottom: 0 }}>
+                  continue
+                </p>
+                <textarea
+                  className="input"
+                  rows={2}
+                  placeholder="Log a message, meeting, or note… — or type /note, /meeting, /call, /promise"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                />
+                {draftWarning?.tooTemplated && (
+                  <span className={styles.chipAccent} title={draftWarning.reasons.join("; ")}>
+                    too templated — {draftWarning.reasons[0]}
+                  </span>
+                )}
+                {draft.trim().startsWith("/") && !cmd && (
+                  <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                    commands: {COMMAND_HELP}
+                  </span>
+                )}
+
+                {cmd ? (
+                  <div className={styles.actionRow}>
+                    <span className={styles.chipAccent}>
+                      /{cmd.kind}
+                      {cmd.dueAt ? ` · due ${cmd.dueAt.toLocaleDateString()}` : ""}
+                    </span>
+                    <span className={styles.cardMeta} style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+                      {cmd.body}
+                    </span>
+                    <button className="btn btn--primary" disabled={busy} onClick={runCommand}>
+                      {cmd.kind === "promise" ? "add promise" : `log ${cmd.kind}`}
+                    </button>
+                  </div>
+                ) : (
+                  <div className={styles.actionRow}>
+                    <button className="btn" disabled={busy} onClick={() => setShowTemplates(true)}>
+                      templates
+                    </button>
+                    <button className="btn" disabled={busy} onClick={() => log("sent")}>
+                      {contact.channel === "linkedin" ? "log LinkedIn msg" : "log message"}
+                    </button>
+                    <button className="btn" disabled={busy} onClick={logTheirReply}>
+                      log their reply
+                    </button>
+                    <button className="btn" disabled={busy} onClick={() => log("meeting")}>
+                      log meeting
+                    </button>
+                    <button className="btn" disabled={busy} onClick={() => log("note")}>
+                      add note
+                    </button>
+                  </div>
+                )}
               </div>
-            ))}
+            )}
           </div>
         </div>
 
@@ -1292,65 +1485,17 @@ function CardExpand({
 
         {canWrite && (
           <div className={styles.actions}>
-            <textarea
-              className="input"
-              rows={2}
-              placeholder="Log a message, meeting, or note… — or type /note, /meeting, /call, /promise"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-            {draftWarning?.tooTemplated && (
-              <span className={styles.chipAccent} title={draftWarning.reasons.join("; ")}>
-                too templated — {draftWarning.reasons[0]}
-              </span>
-            )}
-            {draft.trim().startsWith("/") && !cmd && (
-              <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
-                commands: {COMMAND_HELP}
-              </span>
-            )}
-
-            {cmd ? (
+            {contact.stage !== "won" && (
               <div className={styles.actionRow}>
-                <span className={styles.chipAccent}>
-                  /{cmd.kind}
-                  {cmd.dueAt ? ` · due ${cmd.dueAt.toLocaleDateString()}` : ""}
-                </span>
-                <span className={styles.cardMeta} style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
-                  {cmd.body}
-                </span>
-                <button className="btn btn--primary" disabled={busy} onClick={runCommand}>
-                  {cmd.kind === "promise" ? "add promise" : `log ${cmd.kind}`}
+                <button
+                  className="btn btn--primary"
+                  onClick={() => {
+                    onAdvance();
+                    onClose();
+                  }}
+                >
+                  advance stage →
                 </button>
-              </div>
-            ) : (
-              <div className={styles.actionRow}>
-                <button className="btn" disabled={busy} onClick={() => setShowTemplates(true)}>
-                  templates
-                </button>
-                <button className="btn" disabled={busy} onClick={() => log("sent")}>
-                  {contact.channel === "linkedin" ? "log LinkedIn msg" : "log message"}
-                </button>
-                <button className="btn" disabled={busy} onClick={logTheirReply}>
-                  log their reply
-                </button>
-                <button className="btn" disabled={busy} onClick={() => log("meeting")}>
-                  log meeting
-                </button>
-                <button className="btn" disabled={busy} onClick={() => log("note")}>
-                  add note
-                </button>
-                {contact.stage !== "won" && (
-                  <button
-                    className="btn btn--primary"
-                    onClick={() => {
-                      onAdvance();
-                      onClose();
-                    }}
-                  >
-                    advance stage →
-                  </button>
-                )}
               </div>
             )}
 

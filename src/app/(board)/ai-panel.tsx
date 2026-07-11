@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Contact, ContactAI, Draft, DraftTone, Stage, Task } from "@/lib/types";
-import { localFromProposed } from "@/lib/followup";
+import { countdownTo, localFromProposed } from "@/lib/followup";
 import { CalendarPicker } from "./calendar-popup";
 import styles from "./board.module.css";
 
@@ -12,6 +12,14 @@ const STAGE_LABEL: Record<Stage, string> = {
   replied: "Replied",
   meeting: "In talks",
   won: "Closed",
+};
+
+const STAGE_COLOR: Record<Stage, string> = {
+  queued: "var(--stage-queued)",
+  contacted: "var(--stage-contacted)",
+  replied: "var(--stage-replied)",
+  meeting: "var(--stage-meeting)",
+  won: "var(--stage-won)",
 };
 
 async function post(body: Record<string, unknown>) {
@@ -26,14 +34,19 @@ async function post(body: Record<string, unknown>) {
 export default function AIPanel({
   contact,
   canWrite,
+  now,
   hideDrafts = false,
+  acceptingStage = null,
   onAcceptStage,
   onContactUpdate,
 }: {
   contact: Contact;
   canWrite: boolean;
+  now: number;
   /** True when the email composer owns drafting — avoids two draft editors. */
   hideDrafts?: boolean;
+  /** Stage being accepted — drives the suggestion pulse before the card flies home. */
+  acceptingStage?: Stage | null;
   onAcceptStage: (stage: Stage) => void;
   onContactUpdate: (c: Contact) => void;
 }) {
@@ -202,12 +215,79 @@ export default function AIPanel({
   const showSuggestedMove =
     !dismissMove && ai?.suggested_stage && ai.suggested_stage !== contact.stage;
   const proposal = ai?.proposed_meeting;
+  const hasMeeting = !!contact.next_meeting_at;
   // Interpret the model's proposed time as local wall-clock (it often tags a
   // bare Z, which would shift the meeting by the user's UTC offset).
   const proposedWhen = proposal?.datetime ? localFromProposed(proposal.datetime) : null;
 
   return (
     <div className={styles.ai}>
+      {/* Time-sensitive meeting prep comes first when a meeting is on the books. */}
+      {hasMeeting && (
+        <div className={styles.meetingPrep}>
+          <p className="eyebrow" style={{ marginBottom: 8 }}>
+            meeting
+          </p>
+          <div className={styles.meetingStrip}>
+            <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+              {new Date(contact.next_meeting_at!).toLocaleString()}
+            </span>
+            <span className={styles.countdown}>{countdownTo(contact.next_meeting_at!, now)}</span>
+            {contact.next_meeting_link && (
+              <a
+                className="btn btn--primary"
+                href={contact.next_meeting_link}
+                target="_blank"
+                rel="noreferrer"
+              >
+                join
+              </a>
+            )}
+          </div>
+          {ai?.brief ? (
+            <div className={styles.meetingBrief}>{ai.brief}</div>
+          ) : (
+            canWrite &&
+            enabled && (
+              <button className="btn" disabled={busy === "brief"} onClick={() => run("brief")} style={{ marginTop: 8 }}>
+                {busy === "brief" ? "…" : "generate brief"}
+              </button>
+            )
+          )}
+        </div>
+      )}
+
+      {showSuggestedMove && (
+        <div
+          className={`${styles.aiSuggest} ${
+            acceptingStage === ai!.suggested_stage ? styles.aiSuggestAccepting : ""
+          }`}
+        >
+          <div className={styles.aiSuggestLabel}>ai suggestion</div>
+          <div className={styles.aiSuggestMove}>move to</div>
+          <div
+            className={styles.aiSuggestStage}
+            style={{ color: STAGE_COLOR[ai!.suggested_stage!] }}
+          >
+            {STAGE_LABEL[ai!.suggested_stage!].toUpperCase()}
+            {acceptingStage === ai!.suggested_stage && <span className={styles.aiSuggestTick}> ✓</span>}
+          </div>
+          {canWrite && !acceptingStage && (
+            <div className={styles.aiSuggestActions}>
+              <button
+                className="btn btn--primary"
+                onClick={() => onAcceptStage(ai!.suggested_stage!)}
+              >
+                accept
+              </button>
+              <button className="btn" onClick={() => setDismissMove(true)}>
+                dismiss
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <p className="eyebrow" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
         <span>ai · inbound{ai?.intent ? ` · ${ai.intent.replace("_", " ")}` : ""}</span>
         {ai?.confidence != null && (
@@ -224,44 +304,13 @@ export default function AIPanel({
         <div className={styles.aiNote}>AI is off — set GROQ_API_KEY to generate live. Showing stored suggestions.</div>
       )}
 
-      {showSuggestedMove && (
-        <div className={styles.aiSuggest}>
-          <span>
-            suggests → <strong>{STAGE_LABEL[ai!.suggested_stage!]}</strong>
-          </span>
-          {canWrite && (
-            <button
-              className="btn btn--primary"
-              onClick={() => {
-                onAcceptStage(ai!.suggested_stage!);
-                setDismissMove(true);
-              }}
-            >
-              accept
-            </button>
-          )}
-          <button className="btn" onClick={() => setDismissMove(true)}>
-            dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Pre-meeting brief */}
-      {(ai?.brief || contact.next_meeting_at) && (
+      {/* Pre-meeting brief when no meeting is scheduled */}
+      {!hasMeeting && ai?.brief && (
         <div className={styles.aiBlock}>
           <p className="eyebrow" style={{ marginBottom: 4 }}>
             brief
           </p>
-          {ai?.brief ? (
-            <div>{ai.brief}</div>
-          ) : (
-            canWrite &&
-            enabled && (
-              <button className="btn" disabled={busy === "brief"} onClick={() => run("brief")}>
-                {busy === "brief" ? "…" : "generate brief"}
-              </button>
-            )
-          )}
+          <div>{ai.brief}</div>
         </div>
       )}
 

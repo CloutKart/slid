@@ -287,8 +287,9 @@ export default function EmailComposer({
 
   return (
     <div className={styles.compose}>
+      <p className={styles.colLabel}>communication</p>
       <p className="eyebrow" style={{ marginBottom: 8 }}>
-        compose · {followUpMode ? (isReply ? "follow-up in thread" : "first email") : "reply in thread"}
+        reply · {followUpMode ? (isReply ? "follow-up in thread" : "first email") : "in thread"}
       </p>
 
       {/* You've emailed this person before — say so plainly on reopen. */}
