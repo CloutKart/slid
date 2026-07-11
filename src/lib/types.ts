@@ -126,6 +126,10 @@ export type Attachment = {
   created_at: string;
 };
 
+/** An attachment plus a short-lived signed URL, so the browser can preview it
+ *  without the private bucket ever being public. */
+export type AttachmentPreview = Attachment & { previewUrl: string | null };
+
 export type ChannelStat = {
   channel: Channel;
   total: number;

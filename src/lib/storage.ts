@@ -73,6 +73,28 @@ export async function signedUploadUrl(path: string): Promise<string> {
   throw new Error("storage sign: no url/token in response");
 }
 
+/**
+ * A short-lived, read-only URL the browser can use to PREVIEW an attachment.
+ * The bucket is private, so this is the only way the client ever sees a file —
+ * the service key never leaves the server, and the link expires.
+ */
+export async function signedDownloadUrl(path: string, expiresIn = 3600): Promise<string | null> {
+  try {
+    const res = await fetch(`${base()}/storage/v1/object/sign/${BUCKET}/${path}`, {
+      method: "POST",
+      headers: { ...authHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ expiresIn }),
+    });
+    if (!res.ok) return null; // e.g. the upload never completed — no preview, no crash
+    const json = (await res.json()) as { signedURL?: string; signedUrl?: string };
+    const rel = json.signedURL ?? json.signedUrl;
+    if (!rel) return null;
+    return rel.startsWith("http") ? rel : `${base()}/storage/v1${rel}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Pull the bytes back server-side (to build the outbound MIME message). */
 export async function downloadObject(path: string): Promise<Buffer> {
   const res = await fetch(`${base()}/storage/v1/object/${BUCKET}/${path}`, { headers: authHeaders() });

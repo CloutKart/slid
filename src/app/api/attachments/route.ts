@@ -12,9 +12,11 @@ import {
   attachmentPath,
   ensureBucket,
   removeObject,
+  signedDownloadUrl,
   signedUploadUrl,
   storageEnabled,
 } from "@/lib/storage";
+import type { AttachmentPreview } from "@/lib/types";
 
 // Staging files for an outbound email.
 //   GET    ?contactId=  -> files still pending for that card
@@ -42,10 +44,16 @@ export async function GET(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
     const contactId = z.uuid().parse(new URL(req.url).searchParams.get("contactId"));
-    return NextResponse.json({
-      attachments: await listPendingAttachments(session, contactId),
-      enabled: storageEnabled(),
-    });
+    const rows = await listPendingAttachments(session, contactId);
+    // Mint a short-lived signed URL per file so the composer can show a preview.
+    // The bucket stays private; the service key never reaches the browser.
+    const attachments: AttachmentPreview[] = await Promise.all(
+      rows.map(async (a) => ({
+        ...a,
+        previewUrl: storageEnabled() ? await signedDownloadUrl(a.storage_path) : null,
+      })),
+    );
+    return NextResponse.json({ attachments, enabled: storageEnabled() });
   } catch (err) {
     return fail(err);
   }

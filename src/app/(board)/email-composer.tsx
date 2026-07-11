@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { Attachment, Contact, Draft, DraftTone } from "@/lib/types";
+import type { AttachmentPreview, Contact, Draft, DraftTone } from "@/lib/types";
 import { countdownTo } from "@/lib/followup";
 import styles from "./board.module.css";
 
@@ -12,10 +12,29 @@ import styles from "./board.module.css";
 
 const MAX_BYTES = 25 * 1024 * 1024;
 
+/** A staged file, plus a blob URL for files picked in THIS session (instant
+ *  thumbnail, no round-trip). Files loaded on card open use the signed URL. */
+type StagedFile = AttachmentPreview & { localUrl?: string };
+
 function humanSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const isImage = (mime: string) => mime.startsWith("image/");
+
+/** A short badge for non-image files: PDF, DOC, XLS, ZIP… */
+function fileKind(filename: string, mime: string): string {
+  if (mime.includes("pdf")) return "PDF";
+  if (mime.includes("word") || /\.docx?$/i.test(filename)) return "DOC";
+  if (mime.includes("sheet") || mime.includes("excel") || /\.xlsx?$/i.test(filename)) return "XLS";
+  if (mime.includes("presentation") || /\.pptx?$/i.test(filename)) return "PPT";
+  if (mime.includes("zip") || /\.(zip|rar|7z)$/i.test(filename)) return "ZIP";
+  if (mime.startsWith("video/")) return "VID";
+  if (mime.startsWith("text/")) return "TXT";
+  const ext = filename.split(".").pop();
+  return ext && ext.length <= 4 ? ext.toUpperCase() : "FILE";
 }
 
 export default function EmailComposer({
@@ -40,14 +59,29 @@ export default function EmailComposer({
   const [tone, setTone] = useState<DraftTone | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [aiEnabled, setAiEnabled] = useState(false);
-  const [files, setFiles] = useState<Attachment[]>([]);
+  const [files, setFiles] = useState<StagedFile[]>([]);
   const [uploading, setUploading] = useState<string[]>([]);
+  const [lightbox, setLightbox] = useState<StagedFile | null>(null);
   const [busy, setBusy] = useState<"send" | "draft" | "refine" | "subject" | null>(null);
   const [refineInput, setRefineInput] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const seeded = useRef(false);
+  // Mirror of `files` so the unmount cleanup can revoke blob URLs without
+  // re-running (and prematurely revoking) on every upload.
+  const filesRef = useRef<StagedFile[]>([]);
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
+  // Release blob URLs when the card closes, so image previews don't leak memory.
+  useEffect(
+    () => () => {
+      for (const f of filesRef.current) if (f.localUrl) URL.revokeObjectURL(f.localUrl);
+    },
+    [],
+  );
 
   // Pull the stored AI drafts and seed the body with the first one.
   useEffect(() => {
@@ -170,7 +204,9 @@ export default function EmailComposer({
           setError(`Could not upload "${file.name}".`);
           continue;
         }
-        setFiles((f) => [...f, attachment]);
+        // Preview instantly from the local file — no need to round-trip a signed URL.
+        const localUrl = isImage(file.type) ? URL.createObjectURL(file) : undefined;
+        setFiles((f) => [...f, { ...attachment, previewUrl: null, localUrl }]);
       } finally {
         setUploading((u) => u.filter((n) => n !== file.name));
       }
@@ -178,10 +214,13 @@ export default function EmailComposer({
     if (fileRef.current) fileRef.current.value = "";
   }
 
-  async function removeFile(a: Attachment) {
+  async function removeFile(a: StagedFile) {
+    if (a.localUrl) URL.revokeObjectURL(a.localUrl);
     setFiles((f) => f.filter((x) => x.id !== a.id));
+    setLightbox((l) => (l?.id === a.id ? null : l));
     await fetch(`/api/attachments?id=${a.id}`, { method: "DELETE" }).catch(() => {});
   }
+
 
   async function send() {
     if (!to.trim() || !body.trim()) return;
@@ -354,26 +393,75 @@ export default function EmailComposer({
           />
         </div>
         {(files.length > 0 || uploading.length > 0) && (
-          <div className={styles.attachList}>
-            {files.map((f) => (
-              <span key={f.id} className={styles.attachChip} title={`${f.filename} · ${humanSize(Number(f.size_bytes))}`}>
-                {f.filename}
-                <span className={styles.attachSize}>{humanSize(Number(f.size_bytes))}</span>
-                {canWrite && (
-                  <button className={styles.tagX} onClick={() => removeFile(f)} aria-label="Remove">
-                    ×
+          <div className={styles.attachGrid}>
+            {files.map((f) => {
+              const src = f.localUrl ?? f.previewUrl;
+              const image = isImage(f.mime_type) && !!src;
+              return (
+                <div key={f.id} className={styles.attachTile}>
+                  <button
+                    className={styles.attachThumb}
+                    title={image ? "Preview" : "Open"}
+                    onClick={() => {
+                      if (image) setLightbox(f);
+                      else if (f.previewUrl) window.open(f.previewUrl, "_blank", "noreferrer");
+                    }}
+                    disabled={!image && !f.previewUrl}
+                  >
+                    {image ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={src!} alt={f.filename} className={styles.attachImg} />
+                    ) : (
+                      <span className={styles.attachKind}>{fileKind(f.filename, f.mime_type)}</span>
+                    )}
                   </button>
-                )}
-              </span>
-            ))}
+                  <div className={styles.attachInfo}>
+                    <span className={styles.attachName} title={f.filename}>
+                      {f.filename}
+                    </span>
+                    <span className={styles.attachSize}>{humanSize(Number(f.size_bytes))}</span>
+                  </div>
+                  {canWrite && (
+                    <button className={styles.attachRemove} onClick={() => removeFile(f)} aria-label="Remove">
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
             {uploading.map((n) => (
-              <span key={n} className={styles.attachChip} style={{ opacity: 0.6 }}>
-                {n} <span className={styles.attachSize}>uploading…</span>
-              </span>
+              <div key={n} className={styles.attachTile} style={{ opacity: 0.55 }}>
+                <span className={styles.attachThumb}>
+                  <span className={styles.attachKind}>…</span>
+                </span>
+                <div className={styles.attachInfo}>
+                  <span className={styles.attachName}>{n}</span>
+                  <span className={styles.attachSize}>uploading…</span>
+                </div>
+              </div>
             ))}
           </div>
         )}
       </div>
+
+      {/* Full-size preview */}
+      {lightbox && (lightbox.localUrl ?? lightbox.previewUrl) && (
+        <>
+          <div className={styles.overlay} onClick={() => setLightbox(null)} style={{ zIndex: 80 }} />
+          <div className={styles.lightbox} onClick={() => setLightbox(null)}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={(lightbox.localUrl ?? lightbox.previewUrl)!}
+              alt={lightbox.filename}
+              className={styles.lightboxImg}
+              onClick={(e) => e.stopPropagation()}
+            />
+            <span className={styles.lightboxName}>
+              {lightbox.filename} · {humanSize(Number(lightbox.size_bytes))}
+            </span>
+          </div>
+        </>
+      )}
 
       {error && (
         <div className={styles.chipAccent} style={{ marginTop: 8, display: "block", padding: "6px 8px" }}>

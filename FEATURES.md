@@ -81,6 +81,9 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
   to Supabase Storage** via a signed URL (so large decks never squeeze through a serverless
   function), then get pulled server-side into the MIME message. Files are **own-only** at the RLS
   level. Optional: with no storage keys, sending still works — you just can't attach
+- ✅ **Attachment previews** — image thumbnails (click to enlarge in a lightbox) and type badges
+  (PDF / DOC / XLS / ZIP…) for everything else, so you can see what you're actually sending. The
+  bucket stays **private**: previews use short-lived signed URLs, never a public link
 - ✅ Every send is journaled as a `sent` touch (attachment names included)
 
 ## Gmail integration
