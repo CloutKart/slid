@@ -282,7 +282,11 @@ export type MimeInput = {
   from: string;
   to: string;
   subject: string;
+  /** Plain-text body (the fallback half of the email). */
   text: string;
+  /** Optional HTML body. When present the message is multipart/alternative, so
+   *  mail clients render real formatting instead of literal Markdown asterisks. */
+  html?: string | null;
   inReplyTo?: string | null;
   references?: string | null;
   attachments?: MailAttachment[];
@@ -299,10 +303,24 @@ function wrapBase64(b64: string): string {
   return (b64.match(/.{1,76}/g) ?? []).join("\r\n");
 }
 
+/** One base64 body sub-part, headers included. */
+function bodyPart(contentType: string, content: string): Buffer {
+  return Buffer.from(
+    `Content-Type: ${contentType}; charset="UTF-8"\r\n` +
+      `Content-Transfer-Encoding: base64\r\n\r\n` +
+      `${wrapBase64(Buffer.from(content, "utf8").toString("base64"))}\r\n`,
+    "utf8",
+  );
+}
+
 /**
- * Build a complete RFC-822 message. `multipart/mixed` when there are attachments,
- * otherwise a single text/plain part. Body and files are base64-encoded so UTF-8
- * and binary survive transport intact.
+ * Build a complete RFC-822 message. Structure depends on what's present:
+ *
+ *   text only            → text/plain
+ *   text + html          → multipart/alternative  (plain fallback + rendered HTML)
+ *   … + attachments      → multipart/mixed wrapping the above, then the files
+ *
+ * Everything is base64-encoded so UTF-8 and binary survive transport intact.
  */
 export function buildMimeMessage(input: MimeInput): Buffer {
   const attachments = input.attachments ?? [];
@@ -315,30 +333,44 @@ export function buildMimeMessage(input: MimeInput): Buffer {
   if (input.references) headers.push(`References: ${input.references}`);
   headers.push("MIME-Version: 1.0");
 
-  const bodyB64 = wrapBase64(Buffer.from(input.text, "utf8").toString("base64"));
-
-  if (attachments.length === 0) {
-    headers.push('Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64");
-    return Buffer.from(`${headers.join("\r\n")}\r\n\r\n${bodyB64}\r\n`, "utf8");
+  // The body: plain alone, or a plain/HTML alternative.
+  let bodyHeaders: string[];
+  let body: Buffer;
+  if (input.html) {
+    const alt = `slid_alt_${randomBytes(10).toString("hex")}`;
+    bodyHeaders = [`Content-Type: multipart/alternative; boundary="${alt}"`];
+    body = Buffer.concat([
+      Buffer.from(`--${alt}\r\n`, "utf8"),
+      bodyPart("text/plain", input.text),
+      Buffer.from(`--${alt}\r\n`, "utf8"),
+      bodyPart("text/html", input.html),
+      Buffer.from(`--${alt}--\r\n`, "utf8"),
+    ]);
+  } else {
+    bodyHeaders = ['Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64"];
+    body = Buffer.from(`${wrapBase64(Buffer.from(input.text, "utf8").toString("base64"))}\r\n`, "utf8");
   }
 
-  const boundary = `slid_${randomBytes(12).toString("hex")}`;
-  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+  if (attachments.length === 0) {
+    return Buffer.concat([
+      Buffer.from(`${headers.concat(bodyHeaders).join("\r\n")}\r\n\r\n`, "utf8"),
+      body,
+    ]);
+  }
+
+  const mixed = `slid_${randomBytes(12).toString("hex")}`;
+  headers.push(`Content-Type: multipart/mixed; boundary="${mixed}"`);
 
   const parts: Buffer[] = [
     Buffer.from(`${headers.join("\r\n")}\r\n\r\n`, "utf8"),
-    Buffer.from(
-      `--${boundary}\r\n` +
-        `Content-Type: text/plain; charset="UTF-8"\r\n` +
-        `Content-Transfer-Encoding: base64\r\n\r\n${bodyB64}\r\n`,
-      "utf8",
-    ),
+    Buffer.from(`--${mixed}\r\n${bodyHeaders.join("\r\n")}\r\n\r\n`, "utf8"),
+    body,
   ];
   for (const a of attachments) {
     const name = encodeHeaderValue(a.filename);
     parts.push(
       Buffer.from(
-        `--${boundary}\r\n` +
+        `--${mixed}\r\n` +
           `Content-Type: ${a.mimeType}; name="${name}"\r\n` +
           `Content-Disposition: attachment; filename="${name}"\r\n` +
           `Content-Transfer-Encoding: base64\r\n\r\n`,
@@ -347,7 +379,7 @@ export function buildMimeMessage(input: MimeInput): Buffer {
       Buffer.from(`${wrapBase64(a.content.toString("base64"))}\r\n`, "utf8"),
     );
   }
-  parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  parts.push(Buffer.from(`--${mixed}--\r\n`, "utf8"));
   return Buffer.concat(parts);
 }
 

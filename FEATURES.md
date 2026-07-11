@@ -70,6 +70,10 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ **Compose & send** from your connected Gmail: To / Subject / body, seeded from the AI draft
   (tone tabs), with **regenerate** and **refine** inline. Nothing ever sends by itself — a human
   clicks Send
+- ✅ **Formatting that actually renders** — drafts use Markdown (`**bold**`, numbered lists), and
+  emails go out as **multipart/alternative**: real HTML for mail clients, clean plain text as the
+  fallback. Recipients see **bold**, not literal asterisks. A **write / preview** toggle shows
+  exactly how it'll look in their inbox
 - ✅ **Subject suggestion** — one click writes a subject line from what the email actually says
   (specific to the lead, never "Quick question")
 - ✅ **"You already emailed them"** — reopening a card you've sent from shows when you last sent

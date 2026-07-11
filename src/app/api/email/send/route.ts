@@ -14,6 +14,7 @@ import {
   type MailAttachment,
 } from "@/lib/gmail";
 import { addEvent, getBoard, moveCard, setGmailThread } from "@/lib/queries";
+import { mdToHtml, mdToPlain } from "@/lib/markdown";
 import type { Identity } from "@/lib/db";
 
 // POST /api/email/send — send a real email from the user's connected Gmail.
@@ -76,11 +77,16 @@ export async function POST(req: Request): Promise<NextResponse> {
       });
     }
 
+    // Drafts come back as Markdown ("**Signed NDA**"). Send BOTH halves so mail
+    // clients render real bold/lists, and plain-text readers get clean prose —
+    // never literal asterisks.
+    const plain = mdToPlain(input.body);
     const mime = buildMimeMessage({
       from: account.email,
       to: input.to,
       subject,
-      text: input.body,
+      text: plain,
+      html: mdToHtml(input.body),
       inReplyTo,
       references,
       attachments,
@@ -91,8 +97,8 @@ export async function POST(req: Request): Promise<NextResponse> {
     // Journal the touch, remember the thread so their reply matches this card, and
     // mark the files consumed.
     const note = attachments.length
-      ? `${input.body}\n\n[attached: ${attachments.map((a) => a.filename).join(", ")}]`
-      : input.body;
+      ? `${plain}\n\n[attached: ${attachments.map((a) => a.filename).join(", ")}]`
+      : plain;
     await addEvent(session, input.contactId, "sent", note);
     if (sent.threadId && sent.threadId !== contact.gmail_thread_id) {
       await setGmailThread(session, input.contactId, sent.threadId);

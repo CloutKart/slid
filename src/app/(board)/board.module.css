@@ -317,6 +317,40 @@
   resize: vertical;
   line-height: 1.5;
 }
+.composeTabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  margin-bottom: 6px;
+}
+/* Rendered exactly as the recipient's mail client will show it. */
+.composePreview {
+  flex: 1;
+  min-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fg);
+}
+.composePreview p { margin: 0 0 10px; }
+.composePreview strong { color: var(--fg); font-weight: 600; }
+.composePreview em { font-style: italic; }
+.composePreview code {
+  font-size: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.composePreview ul,
+.composePreview ol { margin: 8px 0; padding-left: 22px; }
+.composePreview li { margin-bottom: 4px; }
+.composePreview a { color: var(--accent); }
 
 /* "You already emailed them" — shown when reopening a card you've sent from. */
 .sentBanner {

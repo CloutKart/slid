@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AttachmentPreview, Contact, Draft, DraftTone } from "@/lib/types";
 import { countdownTo } from "@/lib/followup";
+import { mdToHtml } from "@/lib/markdown";
 import styles from "./board.module.css";
 
 // The card's right-hand block: take an AI draft, edit it, attach files, and send
@@ -62,6 +63,7 @@ export default function EmailComposer({
   const [files, setFiles] = useState<StagedFile[]>([]);
   const [uploading, setUploading] = useState<string[]>([]);
   const [lightbox, setLightbox] = useState<StagedFile | null>(null);
+  const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState<"send" | "draft" | "refine" | "subject" | null>(null);
   const [refineInput, setRefineInput] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -341,14 +343,39 @@ export default function EmailComposer({
         </div>
       )}
 
-      <textarea
-        className={`input ${styles.composeBody}`}
-        style={{ marginTop: 6 }}
-        placeholder="Write your email — or generate a draft below."
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        disabled={!canWrite}
-      />
+      <div className={styles.composeTabs}>
+        <button
+          className={!preview ? styles.toneActive : styles.toneTab}
+          onClick={() => setPreview(false)}
+        >
+          write
+        </button>
+        <button
+          className={preview ? styles.toneActive : styles.toneTab}
+          onClick={() => setPreview(true)}
+          title="How it will look in their inbox"
+        >
+          preview
+        </button>
+        <span style={{ flex: 1 }} />
+        <span className={styles.attachSize}>**bold** · *italic* · 1. lists</span>
+      </div>
+
+      {preview ? (
+        <div
+          className={styles.composePreview}
+          // Safe: mdToHtml escapes all input before inserting its own tags.
+          dangerouslySetInnerHTML={{ __html: mdToHtml(body || "_Nothing to preview yet._") }}
+        />
+      ) : (
+        <textarea
+          className={`input ${styles.composeBody}`}
+          placeholder="Write your email — or generate a draft below. **bold** and lists are rendered when sent."
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          disabled={!canWrite}
+        />
+      )}
 
       {canWrite && aiEnabled && (
         <div className={styles.actionRow} style={{ marginTop: 6 }}>
