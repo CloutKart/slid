@@ -142,18 +142,23 @@ export function todayCount(b: TodayBuckets): number {
 export const MEETING_SOON_MS = 24 * 60 * 60 * 1000;
 
 export type NotificationItem = {
-  kind: "reply" | "meeting" | "promise";
+  kind: "reply" | "meeting" | "promise" | "followup" | "quiet";
   contactId: string;
   title: string; // who
   detail: string; // what / when
   at: number; // sort key (ms): soonest meeting, most-overdue promise first
 };
 
-export function buildNotifications(
-  contacts: Contact[],
-  tasks: OwnerTask[],
-  now: number,
-): { replies: NotificationItem[]; meetings: NotificationItem[]; promises: NotificationItem[]; total: number } {
+export type Notifications = {
+  replies: NotificationItem[];
+  meetings: NotificationItem[];
+  promises: NotificationItem[];
+  followUps: NotificationItem[]; // past cadence — worth a nudge
+  quiet: NotificationItem[]; // past 2× cadence — re-engage or let go
+  total: number;
+};
+
+export function buildNotifications(contacts: Contact[], tasks: OwnerTask[], now: number): Notifications {
   const byId = new Map(contacts.map((c) => [c.id, c]));
 
   const replies: NotificationItem[] = contacts
@@ -193,5 +198,33 @@ export function buildNotifications(
     }))
     .sort((a, b) => a.at - b.at); // most overdue first
 
-  return { replies, meetings, promises, total: replies.length + meetings.length + promises.length };
+  // A lead going cold is exactly what slid exists to catch. Same predicates as
+  // bucketToday, so the bell and Today can never tell you different things:
+  // due-but-still-warm = a nudge; past 2× cadence = dormant, decide its fate.
+  const followUps: NotificationItem[] = [];
+  const quiet: NotificationItem[] = [];
+  for (const c of contacts) {
+    if (!isDueForFollowup(c, now)) continue;
+    const days = Math.floor(daysSince(c.last_activity_at, now));
+    const item: NotificationItem = {
+      kind: relationshipHealth(c, now) === "dormant" ? "quiet" : "followup",
+      contactId: c.id,
+      title: c.name,
+      detail: `${days}d quiet · ${c.stage}`,
+      at: new Date(c.last_activity_at).getTime(),
+    };
+    (item.kind === "quiet" ? quiet : followUps).push(item);
+  }
+  // Coldest first — the ones most at risk of dying.
+  followUps.sort((a, b) => a.at - b.at);
+  quiet.sort((a, b) => a.at - b.at);
+
+  return {
+    replies,
+    meetings,
+    promises,
+    followUps,
+    quiet,
+    total: replies.length + meetings.length + promises.length + followUps.length + quiet.length,
+  };
 }

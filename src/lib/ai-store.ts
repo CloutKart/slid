@@ -1,4 +1,5 @@
-import { withUser } from "@/lib/db";
+import { pool, withUser } from "@/lib/db";
+import { getVoice } from "@/lib/voice";
 import { identity, type AppSession } from "@/lib/session";
 import type { ContactAI, Draft, Intent, LeadContext, OwnerTask, SchedulingProposal, Stage, Task, TriagePriority } from "@/lib/types";
 
@@ -18,7 +19,16 @@ export async function buildLeadContext(
       role_title: string | null;
       stage: Stage;
       channel: "email" | "linkedin";
-    }>(`SELECT owner_id, name, company, role_title, stage, channel FROM contact WHERE id = $1`, [contactId]);
+      tags: string[] | null;
+      digest: string | null;
+      last_activity_at: string;
+      next_meeting_at: string | null;
+    }>(
+      `SELECT owner_id, name, company, role_title, stage, channel, tags, digest,
+              last_activity_at, next_meeting_at
+       FROM contact WHERE id = $1`,
+      [contactId],
+    );
     const contact = cr.rows[0];
     if (!contact) return null;
 
@@ -26,15 +36,38 @@ export async function buildLeadContext(
       `SELECT kind, body, occurred_at FROM journal_event WHERE contact_id = $1 ORDER BY occurred_at ASC LIMIT 60`,
       [contactId],
     );
-    const latestReply = [...ev.rows].reverse().find((e) => e.kind === "reply")?.body ?? null;
+    const newestFirst = [...ev.rows].reverse();
+    const latestReply = newestFirst.find((e) => e.kind === "reply")?.body ?? null;
+    const lastTouch = newestFirst[0] ?? null;
+    const lastOutbound = newestFirst.find((e) => e.kind === "sent") ?? null;
 
-    // The contact owner's recent sends elsewhere = their voice (mirror it).
+    // Are we waiting on THEM? (our last real touch was outbound, with no reply
+    // since) — that's a follow-up, not a reply.
+    const lastMeaningful = newestFirst.find((e) => e.kind === "sent" || e.kind === "reply");
+    const awaitingReply = lastMeaningful?.kind === "sent";
+
+    // The owner's recent sends elsewhere = their voice (mirror it).
     const past = await client.query<{ body: string }>(
       `SELECT body FROM journal_event
        WHERE owner_id = $1 AND kind = 'sent' AND contact_id <> $2 AND body IS NOT NULL
        ORDER BY occurred_at DESC LIMIT 5`,
       [contact.owner_id, contactId],
     );
+
+    // What we still owe them — a real, citable reason to be writing.
+    const tasks = await client.query<{ body: string }>(
+      `SELECT body FROM task WHERE contact_id = $1 AND done = false ORDER BY created_at ASC LIMIT 8`,
+      [contactId],
+    );
+
+    const [voice, sender] = await Promise.all([
+      getVoice(contact.owner_id),
+      pool().query<{ name: string | null; email: string }>(`SELECT name, email FROM app_user WHERE id = $1`, [
+        contact.owner_id,
+      ]),
+    ]);
+
+    const days = (Date.now() - new Date(contact.last_activity_at).getTime()) / 86_400_000;
 
     return {
       name: contact.name,
@@ -46,6 +79,19 @@ export async function buildLeadContext(
       thread: ev.rows.map((e) => ({ kind: e.kind, body: e.body, occurred_at: e.occurred_at })),
       latestReply,
       pastGoodReplies: past.rows.map((r) => r.body),
+      tags: contact.tags ?? [],
+      hook: contact.digest,
+      daysSinceLastTouch: Math.max(0, Math.floor(days)),
+      daysSinceOutbound: lastOutbound
+        ? Math.max(0, Math.floor((Date.now() - new Date(lastOutbound.occurred_at).getTime()) / 86_400_000))
+        : null,
+      lastTouchKind: lastTouch?.kind ?? null,
+      openTasks: tasks.rows.map((t) => t.body),
+      nextMeetingAt: contact.next_meeting_at,
+      awaitingReply,
+      senderName: sender.rows[0]?.name ?? sender.rows[0]?.email?.split("@")[0] ?? "",
+      signoff: voice.signoff,
+      voiceSamples: voice.samples,
     };
   });
 }

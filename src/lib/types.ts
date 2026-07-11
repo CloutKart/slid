@@ -161,7 +161,10 @@ export type SearchHit = Contact & { snippet: string | null };
 
 export type TemplateWarning = { tooTemplated: boolean; reasons: string[] };
 
-/** Everything the model is given to curate output for one specific lead. */
+/** Everything the model is given to curate output for one specific lead.
+ *  The extra fields are what let a draft cite something real — a tag, the
+ *  original hook, how long they've been quiet, what we still owe them — instead
+ *  of producing generic filler. */
 export type LeadContext = {
   name: string;
   company: string | null;
@@ -172,4 +175,19 @@ export type LeadContext = {
   thread: { kind: string; body: string | null; occurred_at: string }[];
   latestReply: string | null;
   pastGoodReplies: string[];
+  // --- personalisation signal ---
+  tags: string[];
+  hook: string | null; // the card's digest: why we reached out in the first place
+  daysSinceLastTouch: number; // since ANY journal event (drives cadence)
+  /** Since WE last emailed them. A note I jot to myself shouldn't make a
+   *  follow-up claim "it's been 0 days" — only an actual outbound counts. */
+  daysSinceOutbound: number | null;
+  lastTouchKind: string | null; // sent / reply / call / meeting / note
+  openTasks: string[]; // commitments we still owe them
+  nextMeetingAt: string | null;
+  awaitingReply: boolean; // we sent, they haven't answered → a follow-up, not a reply
+  // --- the sender ---
+  senderName: string;
+  signoff: string | null;
+  voiceSamples: string | null;
 };

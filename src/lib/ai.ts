@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AI_TELLS, CLICHES, checkTemplated } from "@/lib/guardrail";
 import { STAGES, type Draft, type Intent, type LeadContext, type SchedulingProposal, type SearchFilter, type Stage, type TriagePriority } from "@/lib/types";
 
 // Groq inference over the OpenAI-compatible chat API. Hand-rolled with fetch to
@@ -132,11 +133,56 @@ export function threadText(ctx: LeadContext): string {
 
 function leadHeader(ctx: LeadContext): string {
   const who = [ctx.name, ctx.role_title, ctx.company].filter(Boolean).join(" · ");
-  return `Lead: ${who}\nChannel: ${ctx.channel}\nCurrent stage: ${ctx.stage}\nToday: ${ctx.currentDate}`;
+  const lines = [
+    `Lead: ${who}`,
+    `Channel: ${ctx.channel}`,
+    `Current stage: ${ctx.stage}`,
+    `Today: ${ctx.currentDate}`,
+    `Last touch: ${ctx.lastTouchKind ?? "none"}, ${ctx.daysSinceLastTouch} day(s) ago`,
+  ];
+  if (ctx.hook) lines.push(`Why we first reached out: ${ctx.hook}`);
+  if (ctx.tags.length) lines.push(`Tags: ${ctx.tags.join(", ")}`);
+  if (ctx.openTasks.length) lines.push(`Still owed to them: ${ctx.openTasks.join("; ")}`);
+  if (ctx.nextMeetingAt) lines.push(`Meeting booked: ${ctx.nextMeetingAt}`);
+  return lines.join("\n");
+}
+
+/** The sender's own voice — the strongest signal that a human wrote this. */
+function voiceBlock(ctx: LeadContext): string {
+  const parts: string[] = [`You are writing AS ${ctx.senderName || "the sender"}.`];
+  if (ctx.voiceSamples?.trim()) {
+    parts.push(
+      `Emails THEY have actually written — mirror this register, sentence length and phrasing (do not copy the content):\n${ctx.voiceSamples.trim()}`,
+    );
+  } else if (ctx.pastGoodReplies.length) {
+    parts.push(`Their past messages (mirror this voice):\n${ctx.pastGoodReplies.map((r) => `- ${r}`).join("\n")}`);
+  }
+  parts.push(
+    ctx.signoff?.trim()
+      ? `End with exactly this sign-off: "${ctx.signoff.trim()}"`
+      : `Sign off simply as ${ctx.senderName || "the sender"} — no "Best regards".`,
+  );
+  return parts.join("\n\n");
 }
 
 const GROUNDING =
   "Stay strictly grounded in the thread below. Never invent facts, numbers, names, or commitments that are not present. If something is unknown, leave it out.";
+
+// The anti-"AI slop" spec. The banned list is imported from lib/guardrail.ts, the
+// same list `checkTemplated` flags on — so what we forbid in generation and what
+// we detect afterwards can never drift apart.
+const STYLE =
+  "WRITE LIKE A REAL SALESPERSON, NOT A LANGUAGE MODEL. Non-negotiable:\n" +
+  "- Get to the point in the first sentence. No preamble, no throat-clearing, no pleasantries about the weather or how they're doing.\n" +
+  "- Use contractions (I'll, we're, don't, it's). Vary sentence length; short sentences are good. A fragment is fine.\n" +
+  "- Keep it under ~120 words. Shorter is almost always better.\n" +
+  "- Include at least ONE concrete detail lifted from the thread — a number, a date, their company, or something they actually said. If you have no specific detail, say less rather than padding.\n" +
+  "- Make exactly ONE ask. Not three options, not a menu.\n" +
+  "- Don't summarise their message back to them. They know what they wrote.\n" +
+  "- No bullet lists unless you are genuinely listing things. No headers. No bold for emphasis.\n" +
+  `- NEVER use these phrases: ${[...CLICHES, ...AI_TELLS].map((c) => `"${c}"`).join(", ")}.\n` +
+  "- Never open with 'I hope', 'I wanted to', 'I'm reaching out', or 'Just'.\n" +
+  "It should be impossible to tell an AI wrote it.";
 
 // ---- Prompt builders (pure, exported for tests) ---------------------------
 
@@ -156,27 +202,102 @@ export function buildClassifyPrompt(ctx: LeadContext): Msg[] {
   ];
 }
 
+const DRAFT_JSON =
+  'Reply as JSON: {"drafts": [{"tone": one of ["warm","concise","detailed"], "text": string, "confidence": a number 0-1}]}. Provide all three tones. ' +
+  "The tones differ in warmth and length, NOT in how templated they are — all three must obey the style rules. " +
+  "'concise' = 2-3 sentences. 'warm' = friendly, still short. 'detailed' = covers the specifics, still under the word cap.";
+
+/** A REPLY: they wrote to us, we answer them. */
 export function buildDraftPrompt(ctx: LeadContext): Msg[] {
   return [
     {
       role: "system",
       content:
-        "You write reply options a busy founder can edit and send (you never send). Write like a thoughtful human who has read the whole thread — never a template. Each draft must:\n" +
-        "- open by acknowledging their specific message/ask in their own terms;\n" +
-        "- answer every concrete question or request they raised;\n" +
-        "- weave in relevant context from the thread (the original hook, their company/role, what was already discussed) so it reads as written for THEM;\n" +
-        "- carry things forward with a clear, low-friction next step;\n" +
-        "- sound natural and mirror the sender's own voice from their past replies when provided.\n" +
-        "Make each draft genuinely useful and complete — well-developed prose, not a skeleton. Differentiate the tones: 'warm' = friendly and relational, two or three short paragraphs; 'detailed' = thorough and specific, covering the nuances; 'concise' = crisp but still a complete, self-contained reply. " +
-        'Reply as JSON: {"drafts": [{"tone": one of ["warm","concise","detailed"], "text": string, "confidence": a number 0-1 for how well this reply fits}]}. Provide all three tones. ' +
+        "You draft a reply to an email a prospect just sent. The human will read it, tweak it, and send it themselves.\n\n" +
+        STYLE +
+        "\n\nFor a reply specifically: answer the actual question they asked, directly, in the first line or two. " +
+        "If you owe them something (see 'Still owed to them'), say when it's coming. " +
+        DRAFT_JSON +
+        " " +
         GROUNDING,
     },
     {
       role: "user",
       content:
-        `${leadHeader(ctx)}\n\nTheir latest reply (answer what they actually asked):\n${ctx.latestReply ?? "(none)"}\n\n` +
-        `Thread + notes:\n${threadText(ctx)}\n\n` +
-        `The user's past replies that landed well (mirror this voice):\n${ctx.pastGoodReplies.map((r) => `- ${r}`).join("\n") || "(none provided)"}`,
+        `${leadHeader(ctx)}\n\n${voiceBlock(ctx)}\n\n` +
+        `THEIR MESSAGE (answer this):\n${ctx.latestReply ?? "(none)"}\n\n` +
+        `Thread so far:\n${threadText(ctx)}`,
+    },
+  ];
+}
+
+/**
+ * A FOLLOW-UP: they never replied. Fundamentally a different email — there is
+ * nothing to answer, so the draft has to earn its place by adding something new.
+ * The old prompt asked the model to "answer what they actually asked", which is
+ * incoherent when they've said nothing.
+ */
+export function buildFollowUpPrompt(ctx: LeadContext): Msg[] {
+  // Silence only counts from when WE last emailed. A note I wrote to myself
+  // yesterday doesn't mean they've "only been quiet a day".
+  const gone = ctx.daysSinceOutbound ?? ctx.daysSinceLastTouch;
+  const cold = gone >= 10;
+  const opener =
+    ctx.daysSinceOutbound === null
+      ? "You draft the FIRST email to a prospect we haven't contacted yet."
+      : `You draft a follow-up to a prospect who hasn't replied in ${gone} days.`;
+  return [
+    {
+      role: "system",
+      content:
+        `${opener} The human will tweak it and send it.\n\n` +
+        STYLE +
+        (ctx.daysSinceOutbound === null
+          ? "\n\nFor a first email specifically:\n" +
+            "- Lead with the reason THEY should care, not who you are. The hook above is why you picked them — make that the first line.\n" +
+            "- Prove you actually looked at them. One specific detail about their company or role, not flattery.\n" +
+            "- Ask for one small, easy thing. Not a 30-minute call with a stranger.\n"
+          : "\n\nFor a follow-up specifically:\n" +
+            "- Do NOT just 'bump' or 'check in'. A follow-up with no new information is spam. Give them ONE new, concrete reason to reply: a relevant detail, a specific offer, a deadline, or something you can do for them.\n" +
+            "- Reference the last thing that actually happened between you (see the thread), not a generic 'my previous email'.\n" +
+            "- Low pressure. Assume they're busy and it isn't personal.\n" +
+            (cold
+              ? "- It's been a long time. Acknowledge that plainly and briefly, and give them a graceful way to say no or to close the loop (a one-line 'if this isn't a priority, say so and I'll stop').\n"
+              : "- Keep it light and short — this is a nudge, not a pitch.\n")) +
+        DRAFT_JSON +
+        " " +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content:
+        `${leadHeader(ctx)}\n\n${voiceBlock(ctx)}\n\n` +
+        `They have NOT replied. Do not pretend they said anything.\n\n` +
+        `Everything that has happened with them:\n${threadText(ctx)}`,
+    },
+  ];
+}
+
+/** Feed the guardrail's specific complaints back and demand a rewrite. */
+export function buildDeslopPrompt(ctx: LeadContext, drafts: Draft[], reasons: string[]): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "Your drafts were rejected for sounding like AI-generated sales spam. Rewrite them so a human would never suspect a machine wrote them.\n\n" +
+        `What was wrong: ${reasons.join("; ")}.\n\n` +
+        STYLE +
+        "\n\nKeep the same intent and the same three tones — fix ONLY the way it's written. Cut words. Get specific. " +
+        DRAFT_JSON +
+        " " +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content:
+        `${leadHeader(ctx)}\n\n${voiceBlock(ctx)}\n\nThe rejected drafts:\n` +
+        drafts.map((d) => `[${d.tone}]\n${d.text}`).join("\n\n") +
+        `\n\nThread:\n${threadText(ctx)}`,
     },
   ];
 }
@@ -186,7 +307,9 @@ export function buildRefinePrompt(ctx: LeadContext, current: string, instruction
     {
       role: "system",
       content:
-        "You revise a SINGLE draft reply per the user's instruction. Change only what the instruction asks; keep it personalized to THIS lead and grounded in the thread. " +
+        "You revise a SINGLE draft reply per the user's instruction. Change only what the instruction asks; keep it personalized to THIS lead and grounded in the thread.\n\n" +
+        STYLE +
+        "\n\n" +
         'Reply as JSON: {"draft": {"tone": one of ["warm","concise","detailed"], "text": string, "confidence": a number 0-1}}. ' +
         GROUNDING,
     },
@@ -427,8 +550,53 @@ export async function nlSearchFilter(q: string): Promise<SearchFilter | null> {
   const today = new Date().toISOString().slice(0, 10);
   return parseSearchQuery(await groqChat(buildSearchQueryPrompt(q, today), { json: true }));
 }
+/**
+ * Generate drafts, then hold them to the same standard we hold the user's own
+ * templates to: run every draft through `checkTemplated`. If any smells like a
+ * mass-mail cliché, feed the specific complaints back and rewrite ONCE. Costs an
+ * extra call only when it actually reads like slop.
+ */
+async function draftsWithDeslop(ctx: LeadContext, prompt: Msg[]): Promise<Draft[]> {
+  const drafts = parseDrafts(await groqChat(prompt, { json: true, temperature: 0.7 }));
+  if (drafts.length === 0) return drafts;
+
+  const reasons = [...new Set(drafts.flatMap((d) => checkTemplated(d.text).reasons))];
+  if (reasons.length === 0) return drafts;
+
+  try {
+    const rewritten = parseDrafts(
+      await groqChat(buildDeslopPrompt(ctx, drafts, reasons), { json: true, temperature: 0.7 }),
+    );
+    if (rewritten.length === 0) return drafts;
+    // Only keep the rewrite if it's actually cleaner — never regress.
+    const before = drafts.filter((d) => checkTemplated(d.text).tooTemplated).length;
+    const after = rewritten.filter((d) => checkTemplated(d.text).tooTemplated).length;
+    return after <= before ? rewritten : drafts;
+  } catch (err) {
+    console.error("de-slop pass failed, keeping originals:", err);
+    return drafts;
+  }
+}
+
+/** Reply drafts — they wrote to us. */
 export async function draftReplies(ctx: LeadContext): Promise<Draft[]> {
-  return parseDrafts(await groqChat(buildDraftPrompt(ctx), { json: true, temperature: 0.6 }));
+  return draftsWithDeslop(ctx, buildDraftPrompt(ctx));
+}
+
+/** Follow-up drafts — they went quiet and we need to earn a reply. */
+export async function draftFollowUps(ctx: LeadContext): Promise<Draft[]> {
+  return draftsWithDeslop(ctx, buildFollowUpPrompt(ctx));
+}
+
+/** Which email does this lead actually need? A pending inbound reply means we owe
+ *  them an answer; otherwise we're the ones waiting, so it's a follow-up. */
+export function needsFollowUp(ctx: LeadContext): boolean {
+  return ctx.awaitingReply || !ctx.latestReply;
+}
+
+/** Pick the right kind of draft for the lead's current state. */
+export async function draftForLead(ctx: LeadContext): Promise<Draft[]> {
+  return needsFollowUp(ctx) ? draftFollowUps(ctx) : draftReplies(ctx);
 }
 export async function extractCommitments(ctx: LeadContext) {
   return parseExtract(await groqChat(buildExtractPrompt(ctx), { json: true }));

@@ -4,10 +4,12 @@ import { requireSession, AuthError } from "@/lib/session";
 import {
   aiEnabled,
   classifyReply,
-  draftReplies,
+  draftFollowUps,
+  draftForLead,
   extractCommitments,
   generateBrief,
   generateDigest,
+  needsFollowUp,
   refineDraft,
   structureMeetingNotes,
   suggestSubject,
@@ -49,7 +51,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 }
 
 const postSchema = z.object({
-  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine", "subject"]),
+  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine", "subject", "followup"]),
   contactId: z.uuid(),
   notes: z.string().max(8000).optional(),
   draft: z.string().max(8000).optional(),
@@ -78,9 +80,16 @@ export async function POST(req: Request): Promise<NextResponse> {
         return NextResponse.json({ classify: r });
       }
       case "draft": {
-        const drafts = await draftReplies(ctx);
+        // Pick the right email for the lead's state: a pending inbound reply means
+        // we owe them an answer; otherwise they've gone quiet and it's a follow-up.
+        const drafts = await draftForLead(ctx);
         await upsertContactAI(session, input.contactId, { drafts });
-        return NextResponse.json({ drafts });
+        return NextResponse.json({ drafts, kind: needsFollowUp(ctx) ? "followup" : "reply" });
+      }
+      case "followup": {
+        const drafts = await draftFollowUps(ctx);
+        await upsertContactAI(session, input.contactId, { drafts });
+        return NextResponse.json({ drafts, kind: "followup" });
       }
       case "subject": {
         // Suggest a subject line for whatever is currently in the composer.

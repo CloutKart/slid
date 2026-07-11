@@ -312,6 +312,13 @@ ALTER TABLE journal_event DROP CONSTRAINT IF EXISTS journal_event_kind_check;
 ALTER TABLE journal_event ADD CONSTRAINT journal_event_kind_check
   CHECK (kind IN ('sent', 'view', 'reply', 'note', 'meeting', 'moved', 'call'));
 
+--   app_user.voice_* : the user's own writing voice, so drafts sound like THEM and
+--     not like a language model. `voice_signoff` is how they actually end an email;
+--     `voice_samples` is free text — a couple of emails they've really written,
+--     which the model mirrors for register and phrasing.
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS voice_signoff text;
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS voice_samples text;
+
 --   attachment : a file staged for an outbound email. The bytes live in Supabase
 --     Storage (private bucket `email-attachments`); only the metadata + path are
 --     here. Own-only for everything — a founder must never read a member's files,

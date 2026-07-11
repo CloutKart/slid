@@ -16,9 +16,12 @@ import type { AddressInfo } from "node:net";
 import {
   buildClassifyPrompt,
   buildDraftPrompt,
+  buildFollowUpPrompt,
   buildRefinePrompt,
   classifyReply,
+  draftFollowUps,
   draftReplies,
+  needsFollowUp,
   extractCommitments,
   generateDigest,
   nlSearchFilter,
@@ -30,6 +33,7 @@ import {
   parseSearchQuery,
   refineDraft,
 } from "@/lib/ai";
+import { checkTemplated } from "@/lib/guardrail";
 import type { LeadContext } from "@/lib/types";
 
 try {
@@ -58,11 +62,43 @@ const MARCUS: LeadContext = {
   ],
   latestReply: "Looks great — what's turnaround for a 6-asset batch?",
   pastGoodReplies: ["Happy to help — here's how we usually structure a first batch."],
+  tags: ["dtc", "warm"],
+  hook: "Saw their Q3 launch — our 5-day turnaround fits their timeline",
+  daysSinceLastTouch: 0,
+  daysSinceOutbound: 2,
+  lastTouchKind: "reply",
+  openTasks: ["Send turnaround timeline for a 6-asset batch"],
+  nextMeetingAt: null,
+  awaitingReply: false, // THEY wrote last → we owe a reply
+  senderName: "Alice",
+  signoff: "Alice",
+  voiceSamples: null,
+};
+
+/** Same lead, but they've gone quiet on us — the follow-up case. */
+const COLD: LeadContext = {
+  ...MARCUS,
+  stage: "contacted",
+  thread: [{ kind: "sent", body: "Sent intro + portfolio link", occurred_at: "2026-06-25T10:00:00Z" }],
+  latestReply: null,
+  daysSinceLastTouch: 14,
+  daysSinceOutbound: 14,
+  lastTouchKind: "sent",
+  openTasks: [],
+  awaitingReply: true, // WE wrote last → they owe us
 };
 
 // ---- Groq stub: returns canned JSON keyed off the system prompt, and records
 // the user message of the last request so we can assert per-lead curation.
 let lastUserMessage = "";
+let deslopCalls = 0;
+let slopNext = false; // when true, the stub returns cliché-ridden drafts
+
+const CLEAN_DRAFTS =
+  '```json\n{"drafts":[{"tone":"warm","text":"Hi Marcus — for a 6-asset batch we turn around in ~5 business days.","confidence":0.9},{"tone":"concise","text":"~5 business days for 6 assets, Marcus."}]}\n```';
+// Everything we're trying to eliminate: clichés, no specifics, pure filler.
+const SLOP_DRAFTS =
+  '{"drafts":[{"tone":"warm","text":"Hi there, I hope this email finds you well. Just circling back to touch base and see if you had any thoughts on my previous note."},{"tone":"concise","text":"Just checking in to circle back on this."}]}';
 function startStub(): Promise<{ server: Server; url: string }> {
   return new Promise((resolve) => {
     const server = createServer((req, res) => {
@@ -74,9 +110,12 @@ function startStub(): Promise<{ server: Server; url: string }> {
         lastUserMessage = body.messages.find((m) => m.role === "user")?.content ?? "";
         let content = "{}";
         if (system.includes("classify the intent")) content = '{"intent":"question","suggested_stage":"meeting","confidence":0.82,"reason":"asked about turnaround"}';
+        // The de-slop rewrite MUST be matched before the draft prompts — it carries
+        // the same STYLE block, so a looser check would swallow it.
+        else if (system.includes("drafts were rejected")) { deslopCalls++; content = CLEAN_DRAFTS; }
         else if (system.includes("revise a SINGLE draft")) content = '{"draft":{"tone":"detailed","text":"Shorter, punchier version for Marcus.","confidence":0.77}}';
         else if (system.includes("natural-language search")) content = '{"text":"pricing","repliedWithinDays":1}';
-        else if (system.includes("reply options")) content = '```json\n{"drafts":[{"tone":"warm","text":"Hi Marcus — for a 6-asset batch we turn around in ~5 business days.","confidence":0.9},{"tone":"concise","text":"~5 business days for 6 assets, Marcus."}]}\n```';
+        else if (system.includes("draft a reply") || system.includes("draft a follow-up")) content = slopNext ? SLOP_DRAFTS : CLEAN_DRAFTS;
         else if (system.includes("extract concrete commitments")) content = '{"tasks":["Send turnaround timeline for a 6-asset batch"],"scheduling":{"title":"Call with Marcus","phrase":"Tuesday","datetime":"2026-07-14T15:00:00Z","ambiguous":false}}';
         else if (system.includes("one-line card digest")) content = '{"digest":"Interested — asked turnaround for a 6-asset batch"}';
         res.writeHead(200, { "content-type": "application/json" });
@@ -123,6 +162,27 @@ async function main() {
   check("draft prompt includes the user's past voice", draftPrompt.includes("here's how we usually structure"));
   check("classify prompt carries the latest reply", buildClassifyPrompt(MARCUS).map((m) => m.content).join("\n").includes("6-asset batch"));
 
+  console.log("anti-AI style spec:");
+  // CLICHES is stored lowercase (checkTemplated matches case-insensitively), and
+  // that's the exact list handed to the model — so what we ban and what we flag
+  // can never drift apart.
+  check("draft prompt bans the worst clichés", draftPrompt.includes("i hope this email finds you well") && draftPrompt.includes("circle back"));
+  check("draft prompt bans LLM tells", draftPrompt.includes("delve") && draftPrompt.includes("leverage"));
+  check("draft prompt demands contractions + one ask", draftPrompt.includes("contractions") && draftPrompt.includes("ONE ask"));
+  check("draft prompt carries the personalisation signal", draftPrompt.includes("Q3 launch") && draftPrompt.includes("dtc"));
+  check("draft prompt carries what we still owe them", draftPrompt.includes("Still owed to them"));
+  check("draft prompt pins the user's sign-off", draftPrompt.includes('End with exactly this sign-off: "Alice"'));
+
+  console.log("reply vs follow-up:");
+  check("a pending inbound reply → reply drafts", needsFollowUp(MARCUS) === false);
+  check("they went quiet → follow-up drafts", needsFollowUp(COLD) === true);
+  const fu = buildFollowUpPrompt(COLD).map((m) => m.content).join("\n");
+  check("follow-up prompt says they have NOT replied", fu.includes("They have NOT replied"));
+  check("follow-up prompt knows how long it's been", fu.includes("14 days") || fu.includes("14 day"));
+  check("follow-up prompt forbids an empty 'bump'", fu.toLowerCase().includes("do not just 'bump'"));
+  check("long-cold gets a graceful way out", fu.includes("graceful way to say no"));
+  check("follow-up prompt never asks to answer a question", !fu.includes("answer the actual question"));
+
   console.log("full path via Groq stub:");
   const { server, url } = await startStub();
   // Force the stub to be the ONLY provider (a real .env.local may set AI_* keys).
@@ -143,6 +203,22 @@ async function main() {
     check("refine request carried the instruction", lastUserMessage.includes("make it shorter"));
     const filter = await nlSearchFilter("who replied yesterday about pricing?");
     check("nlSearchFilter → structured filter", filter?.text === "pricing" && filter?.repliedWithinDays === 1);
+
+    console.log("anti-AI de-slop loop:");
+    check("a clean draft needs no rewrite", deslopCalls === 0);
+    // Force the model to return cliché slop; the loop must catch it and rewrite.
+    slopNext = true;
+    deslopCalls = 0;
+    const rescued = await draftReplies(MARCUS);
+    slopNext = false;
+    check("slop triggers exactly one rewrite pass", deslopCalls === 1);
+    check("the rewritten drafts replace the slop", rescued[0]?.text.includes("5 business days"));
+    check("guardrail passes on the rescued drafts", rescued.every((d) => !checkTemplated(d.text).tooTemplated));
+    check("(sanity) the slop itself WOULD have been flagged", checkTemplated("Hi there, I hope this email finds you well. Just circling back to touch base.").tooTemplated);
+
+    const followUps = await draftFollowUps(COLD);
+    check("draftFollowUps returns drafts for a cold lead", followUps.length > 0);
+    check("the follow-up prompt reached the model", lastUserMessage.includes("They have NOT replied"));
     const ext = await extractCommitments(MARCUS);
     check("extractCommitments → task + concrete meeting", ext.tasks.length === 1 && ext.scheduling?.ambiguous === false);
     const digest = await generateDigest(MARCUS);

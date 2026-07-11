@@ -4,7 +4,9 @@ import type { TemplateWarning } from "@/lib/types";
 // mass template rather than something written for this one person. Heuristic and
 // explainable — instant, never blocks, only nudges.
 
-const CLICHES = [
+// Exported: this doubles as the banned-phrase list handed to the model in
+// lib/ai.ts, so "what we flag" and "what we tell the AI to avoid" can never drift.
+export const CLICHES = [
   "i hope this email finds you well",
   "i hope you are doing well",
   "reach out",
@@ -20,6 +22,26 @@ const CLICHES = [
   "picking your brain",
   "synergy",
   "to whom it may concern",
+];
+
+/** Words that scream "a language model wrote this". Not flagged by the guardrail
+ *  (too many false positives on real writing) but banned in generation. */
+export const AI_TELLS = [
+  "delve",
+  "leverage",
+  "seamless",
+  "robust",
+  "elevate",
+  "landscape",
+  "realm",
+  "testament",
+  "underscore",
+  "pivotal",
+  "furthermore",
+  "moreover",
+  "in today's fast-paced",
+  "unlock the potential",
+  "at your earliest convenience",
 ];
 const PLACEHOLDER = /\{\{\s*\w+\s*\}\}|\[[A-Za-z ]+\]|<[A-Za-z ]+>|\bFIRST[_ ]?NAME\b/i;
 

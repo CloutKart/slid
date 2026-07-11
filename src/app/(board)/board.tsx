@@ -12,6 +12,7 @@ import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
 import TasksView from "./tasks-view";
 import EmailComposer from "./email-composer";
+import VoiceModal from "./voice-modal";
 import { CalendarAgenda, CalendarPicker } from "./calendar-popup";
 import Palette from "./palette";
 import ImportModal from "./import-modal";
@@ -175,6 +176,7 @@ export default function Board({
   const [showImport, setShowImport] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [showAgenda, setShowAgenda] = useState(false);
+  const [showVoice, setShowVoice] = useState(false);
   const [ownerTasks, setOwnerTasks] = useState<OwnerTask[]>([]);
   const [pushState, setPushState] = useState<"unknown" | "off" | "on" | "unavailable">("unknown");
   const [pushError, setPushError] = useState<string | null>(null);
@@ -553,6 +555,8 @@ export default function Board({
                 <NotifGroup label="replies" items={notif.replies} onOpen={openCard} />
                 <NotifGroup label="meetings soon" items={notif.meetings} onOpen={openCard} />
                 <NotifGroup label="overdue promises" items={notif.promises} onOpen={openCard} />
+                <NotifGroup label="follow-ups due" items={notif.followUps} onOpen={openCard} />
+                <NotifGroup label="gone quiet" items={notif.quiet} onOpen={openCard} />
                 {canWrite && pushState !== "unavailable" && (
                   <div className={styles.bellFoot}>
                     {pushState === "on" ? (
@@ -591,6 +595,12 @@ export default function Board({
           {canWrite && (
             <button className="btn" onClick={() => setShowImport(true)} title="Import CSV">
               import
+            </button>
+          )}
+
+          {canWrite && (
+            <button className="btn" onClick={() => setShowVoice(true)} title="Teach the AI how you write">
+              voice
             </button>
           )}
 
@@ -783,6 +793,8 @@ export default function Board({
         <CalendarAgenda contacts={contacts} onClose={() => setShowAgenda(false)} onOpen={openCard} />
       )}
 
+      {showVoice && <VoiceModal onClose={() => setShowVoice(false)} />}
+
       {showCapture && <CaptureModal onClose={() => setShowCapture(false)} />}
 
       {showImport && (
@@ -811,6 +823,7 @@ export default function Board({
               ? [
                   { label: "new outreach", run: () => setShowAdd(true) },
                   { label: "import csv", run: () => setShowImport(true) },
+                  { label: "your voice", run: () => setShowVoice(true) },
                 ]
               : []),
           ]}
@@ -977,6 +990,11 @@ function CardExpand({
   // that's what tells you, on reopening, that you've already emailed them.
   const lastSentEvent = events.find((e) => e.kind === "sent");
   const lastSent = lastSentEvent ? { at: lastSentEvent.occurred_at, body: lastSentEvent.body } : null;
+  // Do we owe them a reply, or are we the ones waiting? Mirrors `needsFollowUp`
+  // in lib/ai.ts exactly, so the button label can't disagree with what the model
+  // actually writes.
+  const lastMeaningful = events.find((e) => e.kind === "sent" || e.kind === "reply");
+  const followUpMode = lastMeaningful?.kind === "sent" || !events.some((e) => e.kind === "reply");
 
   function refreshJournal() {
     fetch(`/api/journal?contactId=${contact.id}`)
@@ -1206,6 +1224,7 @@ function CardExpand({
               canWrite={canWrite}
               now={now}
               lastSent={lastSent}
+              followUpMode={followUpMode}
               onSent={(c) => {
                 onEvent(c);
                 refreshJournal();

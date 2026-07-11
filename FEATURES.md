@@ -48,6 +48,29 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ **Follow-up cadence engine** — per-stage "due" logic drives Today + the board flag
 - ✅ **Snooze / dormant** with auto-resurface (and a reply wakes a snoozed card)
 
+## Follow-up reminders (so a lead can't quietly die)
+- ✅ The **bell** surfaces **follow-ups due** (past its stage cadence) and **gone quiet** (past 2×
+  — re-engage or let go), using the *same* rules as Today so the two can never disagree
+- ✅ **Daily push digest** (09:00 IST cron) — *"5 replies · 5 follow-ups due · 4 gone quiet"* pushed
+  to your devices, so a cold lead reaches you even with the tab closed
+- ✅ **Follow-up email generation** — a lead who never replied gets a *follow-up* draft, not a
+  nonsensical "reply". It must add one new concrete reason to respond (a bump with no new
+  information is spam), and a long-dormant lead gets a graceful way to say no
+
+## The email engine (writes like a salesperson, not a bot)
+- ✅ **Anti-AI style spec** — bans the tells outright: *"I hope this email finds you well"*,
+  *"circle back"*, *"touch base"*, *"leverage"*, *"delve"*… The banned list **is** the same list
+  the guardrail flags on, so what we forbid and what we detect can never drift apart
+- ✅ Enforced: get to the point in sentence one, use contractions, **one ask**, at least one
+  **concrete detail lifted from the thread**, under ~120 words, no summarising their email back
+- ✅ **Self-check + rewrite** — every draft is run through the guardrail; if it smells templated,
+  the specific complaints are fed back and it's rewritten **once** (and only kept if it's actually
+  cleaner). The composer shows the verdict: `reads specific ✓` / `too templated`
+- ✅ **Your voice** — a settings panel (sign-off + a couple of emails you've really written) that
+  the model mirrors, so drafts sound like *you* and end the way you actually end an email
+- ✅ **Real personalisation signal** — drafts see the tags, the original hook, how long they've been
+  quiet, what you still owe them, and the meeting on the books
+
 ## AI assistant (suggestion-only — never auto-sends or auto-moves)
 - ✅ Multi-provider chain with **fail-over**: Cerebras → OpenRouter → Groq (429/5xx retry,
   fail-fast spillover); AI features simply switch off if no key is set

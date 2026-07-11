@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AttachmentPreview, Contact, Draft, DraftTone } from "@/lib/types";
 import { countdownTo } from "@/lib/followup";
+import { checkTemplated } from "@/lib/guardrail";
 import { mdToHtml } from "@/lib/markdown";
 import styles from "./board.module.css";
 
@@ -43,6 +44,7 @@ export default function EmailComposer({
   canWrite,
   now,
   lastSent,
+  followUpMode,
   onSent,
 }: {
   contact: Contact;
@@ -51,6 +53,8 @@ export default function EmailComposer({
   now: number;
   /** Most recent `sent` touch, so reopening the card tells you you've already emailed. */
   lastSent: { at: string; body: string | null } | null;
+  /** They haven't replied — so the AI writes a follow-up, not a reply. */
+  followUpMode: boolean;
   onSent: (c: Contact) => void;
 }) {
   const isReply = !!contact.gmail_thread_id;
@@ -279,7 +283,7 @@ export default function EmailComposer({
   return (
     <div className={styles.compose}>
       <p className="eyebrow" style={{ marginBottom: 8 }}>
-        compose · {isReply ? "reply in thread" : "new email"}
+        compose · {followUpMode ? (isReply ? "follow-up in thread" : "first email") : "reply in thread"}
       </p>
 
       {/* You've emailed this person before — say so plainly on reopen. */}
@@ -395,8 +399,30 @@ export default function EmailComposer({
             {busy === "refine" ? "…" : "refine"}
           </button>
           <button className="btn" disabled={busy === "draft"} onClick={() => aiAction("draft")}>
-            {busy === "draft" ? "…" : drafts.length ? "regenerate" : "draft"}
+            {busy === "draft"
+              ? "…"
+              : drafts.length
+                ? "regenerate"
+                : followUpMode
+                  ? "draft follow-up"
+                  : "draft reply"}
           </button>
+        </div>
+      )}
+
+      {/* Does it read like a human wrote it? Same check the templates modal uses. */}
+      {body.trim().length > 40 && !preview && (
+        <div style={{ marginTop: 6 }}>
+          {(() => {
+            const w = checkTemplated(body);
+            return w.tooTemplated ? (
+              <span className={styles.chipAccent} title={w.reasons.join("; ")}>
+                too templated — {w.reasons[0]}
+              </span>
+            ) : (
+              <span className={styles.chip}>reads specific ✓</span>
+            );
+          })()}
         </div>
       )}
 
