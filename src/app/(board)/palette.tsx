@@ -27,17 +27,44 @@ export default function Palette({
     inputRef.current?.focus();
   }, []);
 
+  // Two-tier search. The fast tier (160ms) is keyword-only, so typing stays
+  // instant and never costs an AI call. The slow tier (800ms after the last
+  // keystroke) re-asks with ai=1 — the server may then spend ONE AI parse on a
+  // zero-hit natural-language phrase like "replied yesterday". Without the
+  // split, every prefix of such a query triggered its own parse.
   useEffect(() => {
     if (!q.trim()) {
       return;
     }
-    const id = setTimeout(() => {
+    let stale = false;
+    let aiApplied = false; // a late keyword response must not wipe AI hits
+    const fast = setTimeout(() => {
       fetch(`/api/search?owner=${owner}&q=${encodeURIComponent(q)}`)
         .then((r) => (r.ok ? r.json() : null))
-        .then((d) => d && setHits(d.hits ?? []))
+        .then((d) => {
+          if (!stale && !aiApplied && d) setHits(d.hits ?? []);
+        })
         .catch(() => {});
     }, 160);
-    return () => clearTimeout(id);
+    const slow =
+      q.trim().split(/\s+/).length >= 2
+        ? setTimeout(() => {
+            fetch(`/api/search?owner=${owner}&q=${encodeURIComponent(q)}&ai=1`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d: { hits?: SearchHit[] } | null) => {
+                if (!stale && d) {
+                  aiApplied = true;
+                  setHits(d.hits ?? []);
+                }
+              })
+              .catch(() => {});
+          }, 800)
+        : null;
+    return () => {
+      stale = true;
+      clearTimeout(fast);
+      if (slow) clearTimeout(slow);
+    };
   }, [q, owner]);
 
   const shownCommands = q.trim()

@@ -97,6 +97,14 @@ export default function AIPanel({
           setTone(d.drafts[0].tone);
           setDraftText(d.drafts[0].text);
         }
+      } else if (action === "analyze" && d.analysis) {
+        // One call returned everything; tasks + digest were persisted
+        // server-side, so re-fetch the stored state for the full picture.
+        const r = await fetch(`/api/ai?contactId=${contact.id}`).then((x) => x.json());
+        setTasks(r.tasks ?? []);
+        setAi(r.ai);
+        setDismissMove(false);
+        if (d.analysis.digest) onContactUpdate({ ...contact, digest: d.analysis.digest });
       } else if (action === "classify" && d.classify) {
         setAi((a) => ({
           ...(a ?? emptyAI(contact.id)),
@@ -487,20 +495,20 @@ export default function AIPanel({
         </div>
       )}
 
-      {/* Generate controls */}
+      {/* Generate controls. "analyze" = classify + triage + commitments + digest
+          in one AI call (was three separate buttons = three calls). */}
       {canWrite && enabled && (
         <div className={styles.actionRow} style={{ marginTop: 8 }}>
-          <button className="btn" disabled={!!busy} onClick={() => run("classify")}>
-            classify
+          <button
+            className="btn"
+            disabled={!!busy}
+            onClick={() => run("analyze")}
+            title="Classify intent, triage, extract commitments, refresh digest — one call"
+          >
+            {busy === "analyze" ? "analyzing…" : "analyze"}
           </button>
           <button className="btn" disabled={!!busy} onClick={() => run("draft")}>
             draft
-          </button>
-          <button className="btn" disabled={!!busy} onClick={() => run("extract")}>
-            extract
-          </button>
-          <button className="btn" disabled={!!busy} onClick={() => run("digest")}>
-            digest
           </button>
         </div>
       )}

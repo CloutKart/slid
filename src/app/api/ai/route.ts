@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSession, AuthError } from "@/lib/session";
 import {
   aiEnabled,
+  analyzeReply,
   classifyReply,
   draftFollowUps,
   draftForLead,
@@ -51,7 +52,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 }
 
 const postSchema = z.object({
-  action: z.enum(["classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine", "subject", "followup"]),
+  action: z.enum(["analyze", "classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine", "subject", "followup"]),
   contactId: z.uuid(),
   notes: z.string().max(8000).optional(),
   draft: z.string().max(8000).optional(),
@@ -74,6 +75,22 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (!ctx) return NextResponse.json({ error: "not_found" }, { status: 404 });
 
     switch (input.action) {
+      case "analyze": {
+        // Intent + stage suggestion + triage + commitments + digest in ONE
+        // provider call — replaces clicking classify/extract/digest separately.
+        const a = await analyzeReply(ctx);
+        if (!a) return NextResponse.json({ error: "parse_failed" }, { status: 502 });
+        await upsertContactAI(session, input.contactId, {
+          ...(a.intent ? { intent: a.intent } : {}),
+          suggestedStage: a.suggestedStage,
+          ...(a.confidence != null ? { confidence: a.confidence } : {}),
+          ...(a.priority ? { triage: a.priority } : {}),
+          ...(a.scheduling ? { proposedMeeting: a.scheduling } : {}),
+        });
+        for (const t of a.tasks) await addTask(session, input.contactId, t, "ai");
+        if (a.digest) await setDigest(session, input.contactId, a.digest);
+        return NextResponse.json({ analysis: a });
+      }
       case "classify": {
         const r = await classifyReply(ctx);
         if (r) await upsertContactAI(session, input.contactId, { intent: r.intent, suggestedStage: r.suggestedStage, confidence: r.confidence });

@@ -74,10 +74,12 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 ## AI assistant (suggestion-only — never auto-sends or auto-moves)
 - ✅ Multi-provider chain with **fail-over**: Cerebras → OpenRouter → Groq (429/5xx retry,
   fail-fast spillover); AI features simply switch off if no key is set
-- ✅ **Classify** inbound reply intent → suggested stage (you confirm)
+- ✅ **One-call analysis** — an inbound reply gets intent classification, a suggested stage,
+  triage, commitment/scheduling extraction, and a fresh digest from a **single** AI call
+  (was 5 parallel calls per reply); the card's **analyze** button runs the same combined pass
 - ✅ **Draft replies** in 3 tones (warm / concise / detailed), grounded in the thread and
-  mirroring your past voice
-- ✅ **Commitment extraction** → tasks; **scheduling extraction** → "add to calendar"
+  mirroring your past voice — written **on demand** from the composer, never speculatively in
+  the background
 - ✅ **Pre-meeting brief**; **triage** (needs-reply / quick-ack / ignore)
 - ✅ **Structure call notes** → clean journal summary + follow-ups
 - ✅ Per-contact **AI memory** (persisted classification, drafts, brief, proposal, triage)
@@ -144,7 +146,8 @@ Legend: ✅ shipped · 🧪 in progress (uncommitted)
 - ✅ Full-text search across contacts (name/company/role/digest/tags) + journal bodies
 - ✅ **Natural-language search** ("replied yesterday", "unread linkedin leads") — keyword runs
   first so single-term lookups stay instant; only a zero-hit multi-word phrase spends an AI
-  call to parse a structured filter, and any AI failure falls back to keyword
+  call to parse a structured filter, and only once you've **stopped typing** (never per
+  keystroke); any AI failure falls back to keyword
 
 ## Analytics (Stats view)
 - ✅ KPIs: contacts, active pipeline, reply rate, win rate, median time-to-reply, due now,

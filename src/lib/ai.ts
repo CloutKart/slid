@@ -123,11 +123,21 @@ export function parseJson(content: string): unknown {
 
 // ---- Context formatting (pure) -------------------------------------------
 
+// Prompt-size caps: every AI call ships the thread, so a long relationship was
+// paying full token freight on each of them. The model needs the recent shape
+// of the conversation, not every word of a 60-event history.
+const THREAD_MAX_EVENTS = 30;
+const THREAD_MAX_BODY = 400;
+
 export function threadText(ctx: LeadContext): string {
   const lines = ctx.thread
-    .slice()
+    .slice(-THREAD_MAX_EVENTS) // thread is oldest-first; keep the most recent
     .reverse()
-    .map((e) => `- [${e.kind}] ${e.body ?? ""}`.trim());
+    .map((e) => {
+      const body = e.body ?? "";
+      const clipped = body.length > THREAD_MAX_BODY ? `${body.slice(0, THREAD_MAX_BODY)}…` : body;
+      return `- [${e.kind}] ${clipped}`.trim();
+    });
   return lines.join("\n") || "(no logged events yet)";
 }
 
@@ -367,19 +377,22 @@ export function buildExtractPrompt(ctx: LeadContext): Msg[] {
   ];
 }
 
+/** What the one-line card digest should convey, per stage. Shared by the
+ *  standalone digest prompt and the combined analyze prompt. */
+const DIGEST_SCHEME: Record<Stage, string> = {
+  queued: "why we're reaching out — the angle/hook",
+  contacted: "what was sent · what's pending",
+  replied: "what they said · the ask (summarize, don't quote)",
+  meeting: "where it stands · next step",
+  won: "the outcome",
+};
+
 export function buildDigestPrompt(ctx: LeadContext): Msg[] {
-  const scheme: Record<Stage, string> = {
-    queued: "why we're reaching out — the angle/hook",
-    contacted: "what was sent · what's pending",
-    replied: "what they said · the ask (summarize, don't quote)",
-    meeting: "where it stands · next step",
-    won: "the outcome",
-  };
   return [
     {
       role: "system",
       content:
-        `You write a one-line card digest for a '${ctx.stage}' lead. For this stage, convey: ${scheme[ctx.stage]}. One line, max ~14 words, no fabrication. ` +
+        `You write a one-line card digest for a '${ctx.stage}' lead. For this stage, convey: ${DIGEST_SCHEME[ctx.stage]}. One line, max ~14 words, no fabrication. ` +
         'Reply as JSON: {"digest": string}. ' +
         GROUNDING,
     },
@@ -411,6 +424,39 @@ export function buildTriagePrompt(ctx: LeadContext): Msg[] {
         GROUNDING,
     },
     { role: "user", content: `${leadHeader(ctx)}\n\nTheir latest reply:\n${ctx.latestReply ?? "(none)"}` },
+  ];
+}
+
+/**
+ * The combined per-reply analysis: intent + suggested stage + triage + commitments
+ * + digest in ONE call. These are four small JSON outputs over the identical
+ * context — asking for them separately quadrupled the API bill for no quality
+ * gain. Drafting stays separate (heavier, on-demand only).
+ */
+export function buildAnalyzePrompt(ctx: LeadContext): Msg[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You analyze an inbound reply in a sales-outreach thread and produce, in one pass:\n" +
+        "1. intent — classify their reply.\n" +
+        "2. suggested_stage — suggest (never apply) a pipeline stage, or null.\n" +
+        "3. priority — triage by the effort a response needs: needs_reply = a substantive human response; quick_ack = a short acknowledgement; ignore = auto-reply/out-of-office.\n" +
+        "4. tasks + scheduling — concrete commitments from their latest reply: action items the user owes, and a scheduling intent if the lead proposed/agreed to meet. Resolve relative dates against 'Today'. Use the exact local wall-clock time the lead stated — do NOT convert time zones (e.g. '10 PM' → '...T22:00'). If a time is proposed but ambiguous, set ambiguous=true and datetime=null.\n" +
+        `5. digest — a one-line card digest for a '${ctx.stage}' lead conveying: ${DIGEST_SCHEME[ctx.stage]}. One line, max ~14 words.\n` +
+        'Reply as JSON: {"intent": one of ["interested","question","objection","not_now","auto_reply"], ' +
+        `"suggested_stage": one of [${STAGES.map((s) => `"${s}"`).join(",")}] or null, ` +
+        '"confidence": a number 0-1 for how sure you are of the classification, ' +
+        '"priority": one of ["needs_reply","quick_ack","ignore"], ' +
+        '"tasks": [string], ' +
+        '"scheduling": {"title": string, "phrase": string, "datetime": ISO-8601 string or null, "ambiguous": boolean} or null, ' +
+        '"digest": string}. ' +
+        GROUNDING,
+    },
+    {
+      role: "user",
+      content: `${leadHeader(ctx)}\n\nTheir latest reply:\n${ctx.latestReply ?? "(none)"}\n\nThread:\n${threadText(ctx)}`,
+    },
   ];
 }
 
@@ -500,6 +546,47 @@ export function parseTriage(content: string): TriagePriority | null {
   return p.success ? p.data.priority : null;
 }
 
+// Combined analysis. Every field is independently `.catch`-ed so one malformed
+// part (a weird intent string, a broken scheduling object) degrades to null
+// instead of discarding the whole response — we paid for the call, keep what's
+// usable. Only non-JSON garbage returns null overall.
+const analyzeSchema = z.object({
+  intent: z.enum(["interested", "question", "objection", "not_now", "auto_reply"]).optional().catch(undefined),
+  suggested_stage: stageEnum.nullable().optional().catch(undefined),
+  confidence: z.number().min(0).max(1).optional().catch(undefined),
+  priority: z.enum(["needs_reply", "quick_ack", "ignore"]).optional().catch(undefined),
+  tasks: z.array(z.string()).catch([]),
+  scheduling: schedulingSchema.optional().catch(undefined),
+  digest: z.string().optional().catch(undefined),
+});
+
+export type Analysis = {
+  intent: Intent | null;
+  suggestedStage: Stage | null;
+  confidence: number | null;
+  priority: TriagePriority | null;
+  tasks: string[];
+  scheduling: SchedulingProposal;
+  digest: string | null;
+};
+
+export function parseAnalyze(content: string): Analysis | null {
+  const p = analyzeSchema.safeParse(parseJson(content));
+  if (!p.success) return null;
+  const s = p.data.scheduling;
+  return {
+    intent: p.data.intent ?? null,
+    suggestedStage: p.data.suggested_stage ?? null,
+    confidence: p.data.confidence ?? null,
+    priority: p.data.priority ?? null,
+    tasks: (p.data.tasks ?? []).filter((t) => t.trim()),
+    scheduling: s
+      ? { title: s.title, phrase: s.phrase, datetime: s.datetime ?? null, ambiguous: s.ambiguous ?? !s.datetime }
+      : null,
+    digest: p.data.digest?.trim() || null,
+  };
+}
+
 const notesSchema = z.object({
   summary: z.string(),
   tasks: z.array(z.string()).default([]),
@@ -537,6 +624,10 @@ export function parseSearchQuery(content: string): SearchFilter | null {
 
 export async function classifyReply(ctx: LeadContext) {
   return parseClassify(await groqChat(buildClassifyPrompt(ctx), { json: true }));
+}
+/** Everything an inbound reply needs, in one call (see buildAnalyzePrompt). */
+export async function analyzeReply(ctx: LeadContext): Promise<Analysis | null> {
+  return parseAnalyze(await groqChat(buildAnalyzePrompt(ctx), { json: true }));
 }
 export async function refineDraft(ctx: LeadContext, current: string, instruction: string): Promise<Draft | null> {
   return parseRefine(await groqChat(buildRefinePrompt(ctx, current, instruction), { json: true, temperature: 0.5 }));

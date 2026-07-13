@@ -14,6 +14,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  analyzeReply,
+  buildAnalyzePrompt,
   buildClassifyPrompt,
   buildDraftPrompt,
   buildFollowUpPrompt,
@@ -25,6 +27,7 @@ import {
   extractCommitments,
   generateDigest,
   nlSearchFilter,
+  parseAnalyze,
   parseClassify,
   parseDrafts,
   parseExtract,
@@ -92,7 +95,14 @@ const COLD: LeadContext = {
 // the user message of the last request so we can assert per-lead curation.
 let lastUserMessage = "";
 let deslopCalls = 0;
+let totalCalls = 0; // every request the "provider" served — proves call counts
 let slopNext = false; // when true, the stub returns cliché-ridden drafts
+
+const ANALYZE_JSON =
+  '{"intent":"question","suggested_stage":"meeting","confidence":0.82,"priority":"needs_reply",' +
+  '"tasks":["Send turnaround timeline for a 6-asset batch"],' +
+  '"scheduling":{"title":"Call with Marcus","phrase":"Tuesday","datetime":"2026-07-14T15:00:00","ambiguous":false},' +
+  '"digest":"Interested — asked turnaround for a 6-asset batch"}';
 
 const CLEAN_DRAFTS =
   '```json\n{"drafts":[{"tone":"warm","text":"Hi Marcus — for a 6-asset batch we turn around in ~5 business days.","confidence":0.9},{"tone":"concise","text":"~5 business days for 6 assets, Marcus."}]}\n```';
@@ -108,8 +118,12 @@ function startStub(): Promise<{ server: Server; url: string }> {
         const body = JSON.parse(raw) as { messages: { role: string; content: string }[] };
         const system = body.messages.find((m) => m.role === "system")?.content ?? "";
         lastUserMessage = body.messages.find((m) => m.role === "user")?.content ?? "";
+        totalCalls++;
         let content = "{}";
-        if (system.includes("classify the intent")) content = '{"intent":"question","suggested_stage":"meeting","confidence":0.82,"reason":"asked about turnaround"}';
+        // The combined analyze prompt embeds the digest scheme, so it MUST be
+        // matched before the standalone "one-line card digest" branch.
+        if (system.includes("You analyze an inbound reply")) content = ANALYZE_JSON;
+        else if (system.includes("classify the intent")) content = '{"intent":"question","suggested_stage":"meeting","confidence":0.82,"reason":"asked about turnaround"}';
         // The de-slop rewrite MUST be matched before the draft prompts — it carries
         // the same STYLE block, so a looser check would swallow it.
         else if (system.includes("drafts were rejected")) { deslopCalls++; content = CLEAN_DRAFTS; }
@@ -141,6 +155,25 @@ async function main() {
     "parseExtract flags ambiguous when datetime missing",
     parseExtract('{"tasks":[],"scheduling":{"title":"t","phrase":"soon","datetime":null}}').scheduling?.ambiguous === true,
   );
+
+  console.log("combined analyze (pure):");
+  const full = parseAnalyze(ANALYZE_JSON);
+  check(
+    "parseAnalyze reads every part",
+    full?.intent === "question" && full?.priority === "needs_reply" && full?.tasks.length === 1 &&
+      full?.scheduling?.ambiguous === false && !!full?.digest?.includes("turnaround"),
+  );
+  const partial = parseAnalyze('{"intent":"nonsense","priority":"needs_reply","tasks":["x"],"digest":"still useful"}');
+  check(
+    "parseAnalyze degrades a bad field, keeps the rest",
+    partial?.intent === null && partial?.priority === "needs_reply" && partial?.tasks.length === 1 && partial?.digest === "still useful",
+  );
+  check("parseAnalyze null on garbage", parseAnalyze("not json") === null);
+  const az = buildAnalyzePrompt(MARCUS).map((m) => m.content).join("\n");
+  check("analyze prompt carries the lead's question", az.includes("6-asset batch"));
+  check("analyze prompt keeps the wall-clock rule", az.includes("do NOT convert time zones"));
+  check("analyze prompt keeps the per-stage digest scheme", az.includes("what they said · the ask"));
+  check("analyze prompt asks for triage definitions", az.includes("auto-reply/out-of-office"));
 
   console.log("confidence + refine + NL search (pure):");
   check("parseClassify reads confidence", parseClassify('{"intent":"interested","confidence":0.9}')?.confidence === 0.9);
@@ -194,6 +227,13 @@ async function main() {
     const cls = await classifyReply(MARCUS);
     check("classifyReply → question / meeting", cls?.intent === "question" && cls?.suggestedStage === "meeting");
     check("classifyReply surfaces confidence", cls?.confidence === 0.82);
+    totalCalls = 0;
+    const az2 = await analyzeReply(MARCUS);
+    check(
+      "analyzeReply → intent + triage + task + meeting + digest in ONE call",
+      totalCalls === 1 && az2?.intent === "question" && az2?.priority === "needs_reply" &&
+        az2?.tasks.length === 1 && az2?.scheduling !== null && !!az2?.digest,
+    );
     const drafts = await draftReplies(MARCUS);
     check("draftReplies parses fenced JSON (2 tones)", drafts.length === 2 && drafts[0].tone === "warm");
     check("draftReplies carries confidence", drafts[0].confidence === 0.9);
@@ -223,14 +263,15 @@ async function main() {
     check("extractCommitments → task + concrete meeting", ext.tasks.length === 1 && ext.scheduling?.ambiguous === false);
     const digest = await generateDigest(MARCUS);
     check("generateDigest returns a grounded line", !!digest && digest.includes("turnaround"));
+
+    // DB checks use the stub too (enrichContact), so they run inside its lifetime.
+    if (!process.env.DATABASE_URL) {
+      console.log("\n(skipping DB checks — DATABASE_URL not set)");
+    } else {
+      await dbChecks();
+    }
   } finally {
     server.close();
-  }
-
-  if (!process.env.DATABASE_URL) {
-    console.log("\n(skipping DB checks — DATABASE_URL not set)");
-  } else {
-    await dbChecks();
   }
 }
 
@@ -266,10 +307,21 @@ async function dbChecks() {
   console.log("DB: ownership + enrich via stub:");
   check("owner owns their contact", (await ownsContact(ALICE, MARCUS_ID)) === true);
   check("founder does NOT own a member's contact", (await ownsContact(FOUNDER, MARCUS_ID)) === false);
-  // enrichContact uses the stub (GROQ_BASE_URL/KEY still set from above).
+  // enrichContact uses the stub (GROQ_BASE_URL/KEY still set from above). It
+  // must spend exactly ONE provider call and never draft in the background.
+  const draftsBefore = (await getContactAI(ALICE, MARCUS_ID))?.drafts ?? [];
+  totalCalls = 0;
   await enrichContact(ALICE, MARCUS_ID);
+  check("enrichContact spends exactly ONE provider call", totalCalls === 1);
   const enriched = await getContactAI(ALICE, MARCUS_ID);
-  check("enrichContact refreshed drafts from the model", (enriched?.drafts.length ?? 0) >= 1);
+  check(
+    "enrichContact persisted intent + triage from the one call",
+    enriched?.intent === "question" && enriched?.triage === "needs_reply",
+  );
+  check(
+    "enrichContact wrote NO background drafts",
+    (enriched?.drafts.length ?? 0) === draftsBefore.length,
+  );
 }
 
 main()
