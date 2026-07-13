@@ -261,6 +261,7 @@ export default function Board({
       setContacts((cs) => cs.map((c) => (c.id === id ? contact : c)));
     } catch {
       setContacts(snapshot);
+      toast("couldn't save — change reverted", "error");
     }
   }
 
@@ -280,6 +281,7 @@ export default function Board({
       if (contact) setContacts((cs) => cs.map((c) => (c.id === id ? contact : c)));
     } catch {
       setContacts(snapshot);
+      toast("couldn't save — change reverted", "error");
     }
   }
 
@@ -691,7 +693,22 @@ export default function Board({
         </div>
       </header>
 
-      {view === "board" ? (
+      {view === "board" && contacts.length === 0 ? (
+        <div className={styles.emptyBoard}>
+          <span className="eyebrow">your board is empty</span>
+          <span>Add your first lead and slid starts keeping the story for you.</span>
+          {canWrite && (
+            <div className={styles.emptyActions}>
+              <button className="btn btn--primary" onClick={() => setShowAdd(true)}>
+                + outreach
+              </button>
+              <button className="btn" onClick={() => setShowImport(true)}>
+                import csv
+              </button>
+            </div>
+          )}
+        </div>
+      ) : view === "board" ? (
       <>
         <div className={styles.filterRow}>
           <button
@@ -823,7 +840,7 @@ export default function Board({
       ) : view === "today" ? (
         <TodayView buckets={today} canWrite={canWrite} now={now} onOpen={openCard} onSnooze={snooze} />
       ) : view === "tasks" ? (
-        <TasksView owner={viewOwner} canWrite={canWrite} onOpen={openCard} />
+        <TasksView owner={viewOwner} canWrite={canWrite} now={now} onOpen={openCard} />
       ) : (
         <AnalyticsView owner={viewOwner} />
       )}
@@ -884,7 +901,7 @@ export default function Board({
       )}
 
       {showAgenda && (
-        <CalendarAgenda contacts={contacts} onClose={() => setShowAgenda(false)} onOpen={openCard} />
+        <CalendarAgenda contacts={contacts} now={now} onClose={() => setShowAgenda(false)} onOpen={openCard} />
       )}
 
       {showVoice && <VoiceModal onClose={() => setShowVoice(false)} />}
@@ -923,6 +940,8 @@ export default function Board({
           ]}
         />
       )}
+
+      <Toasts />
     </div>
   );
 }

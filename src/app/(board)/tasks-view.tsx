@@ -11,10 +11,13 @@ import styles from "./board.module.css";
 export default function TasksView({
   owner,
   canWrite,
+  now,
   onOpen,
 }: {
   owner: string;
   canWrite: boolean;
+  /** Shared board clock — keeps "overdue" pure and in sync. */
+  now: number;
   onOpen: (contactId: string) => void;
 }) {
   const [tasks, setTasks] = useState<OwnerTask[] | null>(null);
@@ -63,7 +66,7 @@ export default function TasksView({
   const done = tasks.filter((t) => t.done);
 
   const row = (t: OwnerTask) => {
-    const overdue = !t.done && !!t.due_at && new Date(t.due_at).getTime() < Date.now();
+    const overdue = !t.done && !!t.due_at && new Date(t.due_at).getTime() < now;
     return (
       <div key={t.id} className={styles.taskListRow}>
         <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggle(t)} />

@@ -427,7 +427,7 @@ export default function AIPanel({
         </p>
         {tasks.length === 0 && <div className={styles.cardMeta}>No open commitments.</div>}
         {tasks.map((t) => {
-          const overdue = !t.done && !!t.due_at && new Date(t.due_at).getTime() < Date.now();
+          const overdue = !t.done && !!t.due_at && new Date(t.due_at).getTime() < now;
           return (
             <label key={t.id} className={styles.taskRow}>
               <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggleTask(t)} />

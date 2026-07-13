@@ -168,20 +168,23 @@ export function CalendarPicker({
  *  day to list them, click one to open the card. */
 export function CalendarAgenda({
   contacts,
+  now,
   onClose,
   onOpen,
 }: {
   contacts: Contact[];
+  /** Shared board clock — keeps "upcoming" pure. */
+  now: number;
   onClose: () => void;
   onOpen: (id: string) => void;
 }) {
   useEscape(true, onClose);
-  const today = new Date();
+  const today = new Date(now);
   const [month, setMonth] = useState(startOfMonth(today));
   const [day, setDay] = useState<Date>(today);
 
   const meetings = contacts.filter((c) => c.next_meeting_at);
-  const upcoming = meetings.filter((c) => new Date(c.next_meeting_at!).getTime() >= Date.now());
+  const upcoming = meetings.filter((c) => new Date(c.next_meeting_at!).getTime() >= now);
   const dots = new Set(meetings.map((c) => dayKey(new Date(c.next_meeting_at!))));
   const onDay = meetings
     .filter((c) => sameDay(new Date(c.next_meeting_at!), day))

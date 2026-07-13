@@ -16,7 +16,9 @@ function onKey(e: KeyboardEvent) {
 
 export function useEscape(active: boolean, close: () => void) {
   const closeRef = useRef(close);
-  closeRef.current = close;
+  useEffect(() => {
+    closeRef.current = close;
+  });
   useEffect(() => {
     if (!active) return;
     const fn = () => closeRef.current();

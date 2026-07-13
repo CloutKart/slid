@@ -492,7 +492,8 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   background: var(--panel);
   color: var(--fg-dim);
   cursor: pointer;
-  opacity: 0;
+  /* Visible at rest (touch has no hover), emphasized on hover. */
+  opacity: 0.55;
   transition: opacity 0.15s ease;
 }
 .attachTile:hover .attachRemove { opacity: 1; }
@@ -542,12 +543,17 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
 }
 .drawerClose {
   float: right;
+  width: 28px;
+  height: 28px;
+  line-height: 1;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
   color: var(--fg-dim);
   cursor: pointer;
   font-size: 16px;
 }
+.drawerClose:hover { border-color: var(--border); color: var(--fg); }
 .drawerBody { padding: 16px 20px; overflow-y: auto; flex: 1; min-width: 0; }
 .colLabel {
   font-size: 11px;
@@ -835,6 +841,54 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   color: var(--fg-faint);
 }
 
+/* ---- Toasts (bottom-center; auto-dismiss; click to dismiss) ---- */
+.toastWrap {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  color: var(--fg);
+  font-size: 12px;
+  padding: 8px 14px;
+  cursor: pointer;
+  animation: toastIn 0.18s ease;
+}
+.toastError { border-color: var(--accent); color: var(--accent); }
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation: none; }
+}
+
+/* ---- First-run empty board ---- */
+.emptyBoard {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--fg-dim);
+  padding: 40px 20px;
+  text-align: center;
+}
+.emptyActions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+
 /* ---- Tags ---- */
 .filterRow {
   display: flex;
@@ -1046,7 +1100,18 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   padding: 1px 5px;
 }
 .tagEditor { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
-.tagX { background: none; border: none; color: var(--fg-faint); cursor: pointer; padding: 0; font-size: 12px; }
+/* Real hit box — a 6px × was unhittable. */
+.tagX {
+  background: none;
+  border: none;
+  color: var(--fg-faint);
+  cursor: pointer;
+  padding: 3px 5px;
+  margin: -3px -4px -3px -2px;
+  font-size: 13px;
+  line-height: 1;
+}
+.tagX:hover { color: var(--accent); }
 .tagInput {
   background: var(--canvas);
   border: 1px dashed var(--border);
