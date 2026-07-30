@@ -24,6 +24,7 @@ import {
   parseEmail,
   parseName,
   parseRecipients,
+  recipientDisplayName,
   stripQuotedReply,
   type ParsedMessage,
 } from "@/lib/gmail";
@@ -139,6 +140,38 @@ async function main() {
   check("bare addresses parse", parseRecipients("a@x.co, b@y.co").map((r) => r.email).join(",") === "a@x.co,b@y.co");
   check("duplicates collapse", parseRecipients("a@x.co, A@X.co").length === 1);
   check("empty header → none", parseRecipients(null).length === 0);
+
+  // Gmail writes `someone@x.com <someone@x.com>` when it has no contact name.
+  // Taking that literally put a raw address on the card where a name belongs.
+  check(
+    "an address repeated as the display name is not treated as a name",
+    parseRecipients("zenngeist@gmail.com <zenngeist@gmail.com>")[0]?.name === null,
+  );
+  check(
+    "a quoted repeated address is also rejected",
+    parseRecipients('"lucas@nordicstudio.co" <lucas@nordicstudio.co>')[0]?.name === null,
+  );
+  check(
+    "a genuine display name survives",
+    parseRecipients("Lucas Meyer <lucas@nordicstudio.co>")[0]?.name === "Lucas Meyer",
+  );
+
+  console.log("recipient display names:");
+  check("real name wins", recipientDisplayName({ name: "Lucas Meyer", email: "l@x.co" }) === "Lucas Meyer");
+  check(
+    "dotted local part becomes a name",
+    recipientDisplayName({ name: null, email: "lucas.meyer@nordicstudio.co" }) === "Lucas Meyer",
+  );
+  check("single-word handle is capitalised", recipientDisplayName({ name: null, email: "zenngeist@gmail.com" }) === "Zenngeist");
+  check(
+    "underscores and hyphens split too",
+    recipientDisplayName({ name: null, email: "mary-jane_watson@x.co" }) === "Mary Jane Watson",
+  );
+  check("plus-addressing is stripped", recipientDisplayName({ name: null, email: "sam+slid@x.co" }) === "Sam Slid");
+  check(
+    "an unusable local part falls back to the address",
+    recipientDisplayName({ name: null, email: "...@x.co" }) === "...@x.co",
+  );
 
   console.log("sent-capture rules (what may create a card):");
   const MB = "alice@cloutkart.com";

@@ -90,6 +90,10 @@ export function isInboundReply(msg: ParsedMessage, mailbox: string): boolean {
 
 export type Recipient = { name: string | null; email: string };
 
+/** Same shape parseEmail accepts — used to spot a "display name" that is really
+ *  just the address repeated back. */
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 /** Local-parts that are plainly machinery, not a person worth tracking. */
 const AUTOMATED_LOCALPARTS =
   /^(no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|bounce[s]?|notifications?|automated|alerts?|noreply)$/i;
@@ -127,9 +131,36 @@ export function parseRecipients(header: string | null): Recipient[] {
     const email = parseEmail(raw);
     if (!email || seen.has(email)) continue;
     seen.add(email);
-    out.push({ name: parseName(raw), email });
+    // Gmail writes `someone@x.com <someone@x.com>` when it has no contact name
+    // for an address, and parseName happily reports that as the display name.
+    // An address is not a name — report none, so the caller falls through to
+    // deriving something readable from the local part.
+    const display = parseName(raw);
+    const name = display && !EMAIL_SHAPE.test(display) ? display : null;
+    out.push({ name, email });
   }
   return out;
+}
+
+/**
+ * The best human-readable name for a recipient.
+ *
+ * Prefers a real display name; otherwise makes the local part presentable
+ * ("lucas.meyer" → "Lucas Meyer", "zenngeist" → "Zenngeist"), which beats
+ * showing a raw address on the card. Falls back to the address only when the
+ * local part yields nothing usable.
+ */
+export function recipientDisplayName(r: Recipient): string {
+  const given = r.name?.trim();
+  if (given) return given;
+  const local = r.email.slice(0, r.email.lastIndexOf("@"));
+  const derived = local
+    .split(/[._\-+]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ")
+    .trim();
+  return derived || r.email;
 }
 
 /** True if this message is one the mailbox owner sent themselves. */

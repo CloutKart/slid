@@ -1,6 +1,6 @@
 import { pool, withUser, type Identity } from "@/lib/db";
 import { decryptToken, encryptToken } from "@/lib/crypto";
-import { refreshAccessToken, watchMailbox } from "@/lib/gmail";
+import { recipientDisplayName, refreshAccessToken, watchMailbox } from "@/lib/gmail";
 
 // Email-account + inbound-reply data layer. Deliberately takes a plain Identity
 // (not AppSession) so lib/auth.ts can call saveEmailAccount() without importing
@@ -235,17 +235,8 @@ export async function applyOutboundSend(
     let created = false;
     if (!contactId) {
       if (!s.mayCreate) return { matched: false };
-      const name =
-        s.recipient.name?.trim() ||
-        // "lucas.meyer@x.co" → "Lucas Meyer", so a nameless header still reads
-        // like a person rather than an address.
-        s.recipient.email
-          .slice(0, s.recipient.email.lastIndexOf("@"))
-          .split(/[._-]+/)
-          .filter(Boolean)
-          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-          .join(" ") ||
-        s.recipient.email;
+      // A nameless header still reads like a person rather than an address.
+      const name = recipientDisplayName(s.recipient);
       const ins = await client.query<{ id: string }>(
         `INSERT INTO contact (owner_id, name, channel, stage, email, gmail_thread_id, digest, last_activity_at)
          VALUES ($1, $2, 'email', 'contacted', $3, $4, $5, now())
