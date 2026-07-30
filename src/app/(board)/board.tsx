@@ -459,6 +459,19 @@ export default function Board({
     return () => document.removeEventListener("mousedown", onDown);
   }, [showBell, showSnoozed, showMore]);
 
+  /** Download the viewed board as a CSV. Navigating to the route rather than
+   *  fetching it lets the browser handle the save dialog and the filename from
+   *  Content-Disposition; the cookie goes along, so the route still authenticates. */
+  function exportBoard() {
+    const count = contacts.length;
+    if (count === 0) {
+      toast("nothing to export — this board is empty", "error");
+      return;
+    }
+    window.location.href = `/api/export?owner=${encodeURIComponent(viewOwner)}`;
+    toast(`exporting ${count} ${count === 1 ? "card" : "cards"}…`);
+  }
+
   async function enableGmail() {
     setGmailBusy(true);
     try {
@@ -668,6 +681,17 @@ export default function Board({
                     import csv
                   </button>
                 )}
+                {/* Not gated on canWrite: if you can read the board you can take
+                    a copy of it, and RLS decides what the file contains. */}
+                <button
+                  className={styles.menuItem}
+                  onClick={() => {
+                    exportBoard();
+                    setShowMore(false);
+                  }}
+                >
+                  export to excel
+                </button>
                 {canWrite && (
                   <button
                     className={styles.menuItem}
@@ -939,6 +963,7 @@ export default function Board({
             { label: "today", run: () => setView("today") },
             { label: "tasks", run: () => setView("tasks") },
             { label: "stats", run: () => setView("stats") },
+            { label: "export to excel", run: exportBoard },
             ...(canWrite
               ? [
                   { label: "new outreach", run: () => setShowAdd(true) },

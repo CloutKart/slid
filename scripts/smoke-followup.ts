@@ -94,6 +94,16 @@ async function main() {
   check("bucket: snoozed excluded from all", todayCount(bucket) === 3);
 
   console.log("seeded Today (Alice):");
+  // seed.sql anchors Elena's meeting to UTC midnight, but isMeetingToday works in
+  // the RUNNER's local day. Whenever the two dates differ — for UTC+5:30 that is
+  // every night between 00:00 and 05:30 local — the seeded time lands on
+  // yesterday and this check failed for reasons that have nothing to do with
+  // bucketing. Pin it to local midday here so the assertion tests the logic
+  // rather than the machine's timezone.
+  const localMidday = new Date(NOW);
+  localMidday.setHours(12, 0, 0, 0);
+  await scheduleMeeting(ALICE, ELENA, localMidday);
+
   const board0 = await getBoard(ALICE, A);
   const t0 = bucketToday(board0, NOW);
   check("Marcus (unread) in replies", t0.replies.some((c) => c.id === MARCUS));
