@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getAppSession, resolveViewOwner } from "@/lib/session";
 import { getBoard, listTeam } from "@/lib/queries";
+import { orgLabel } from "@/lib/org";
 import { signIn, signOut } from "@/lib/auth";
 import Board from "./board";
 
@@ -42,7 +43,12 @@ export default async function BoardPage({
       initialContacts={contacts}
       viewOwner={viewOwner}
       viewOwnerName={viewOwnerName}
-      session={{ userId: session.userId, role: session.role, name: session.name ?? "You" }}
+      session={{
+        userId: session.userId,
+        role: session.role,
+        name: session.name ?? "You",
+        orgLabel: orgLabel(session.email, session.org),
+      }}
       team={team}
       onSignOut={doSignOut}
       onReconnect={doReconnect}

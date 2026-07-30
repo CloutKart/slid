@@ -21,7 +21,14 @@ import ImportModal from "./import-modal";
 import TemplatesModal from "./templates-modal";
 import styles from "./board.module.css";
 
-type SessionInfo = { userId: string; role: "founder" | "member"; name: string };
+type SessionInfo = {
+  userId: string;
+  role: "founder" | "member";
+  name: string;
+  /** What this person's org is called, shown above their own board in place of
+   *  the generic "your board". Null for orgs without a name of their own. */
+  orgLabel: string | null;
+};
 
 let clockSnapshot = Date.now();
 
@@ -473,7 +480,7 @@ export default function Board({
         <div className={styles.brand}>
           <span className={styles.wordmark}>slid</span>
           <span className="eyebrow">
-            {canWrite ? "your board" : `${viewOwnerName}'s board`}
+            {canWrite ? (session.orgLabel ?? "your board") : `${viewOwnerName}'s board`}
           </span>
         </div>
 
