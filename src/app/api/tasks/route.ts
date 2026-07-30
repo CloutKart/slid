@@ -17,7 +17,14 @@ const addSchema = z.object({
 });
 const patchSchema = z.object({ taskId: z.uuid(), done: z.boolean() });
 
-/** Accept "YYYY-MM-DD" (defaults to 17:00 local) or a full ISO datetime. */
+/**
+ * Accept a full ISO datetime (what the UI sends) or a bare "YYYY-MM-DD".
+ *
+ * The date-only branch resolves to 17:00 in the SERVER's zone — UTC on Vercel,
+ * not the user's. Both in-app callers therefore convert to an absolute instant
+ * client-side first (`dueFromDateInput` in ai-panel, `parseDuePhrase` for the
+ * `/promise` command); this branch is only a fallback for direct API use.
+ */
 function parseDue(s: string | null | undefined): Date | null {
   if (!s) return null;
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(s);

@@ -342,3 +342,110 @@ DROP POLICY IF EXISTS attachment_all ON attachment;
 CREATE POLICY attachment_all ON attachment FOR ALL
   USING (owner_id = app_current_user_id())
   WITH CHECK (owner_id = app_current_user_id());
+
+-- ===========================================================================
+-- Phase 8 — additive, idempotent.
+--
+-- AI-extracted commitments are re-derived from the same reply every time the
+-- user hits "analyze", so without a key the list doubled on every run. Scoped to
+-- source = 'ai': a MANUAL task may legitimately repeat ("send the deck" twice),
+-- and only the machine-generated ones are idempotent by nature.
+-- ===========================================================================
+
+-- contact.google_event_id : the Calendar event "add to calendar" created, so a
+-- later reschedule PATCHes that event instead of stranding it at the old time
+-- (the card's next_meeting_link kept pointing at the stale event) — and so
+-- clearing the meeting can delete it. Null for meetings only ever set by hand.
+ALTER TABLE contact ADD COLUMN IF NOT EXISTS google_event_id text;
+
+-- Collapse any duplicates a pre-index database already accumulated, keeping the
+-- oldest row (it may already be ticked done).
+DELETE FROM task t
+  USING task keep
+ WHERE t.source = 'ai' AND keep.source = 'ai'
+   AND t.contact_id = keep.contact_id
+   AND lower(t.body) = lower(keep.body)
+   AND (t.created_at, t.id) > (keep.created_at, keep.id); -- id breaks same-tx ties
+
+CREATE UNIQUE INDEX IF NOT EXISTS task_ai_body_uk
+  ON task (contact_id, lower(body)) WHERE source = 'ai';
+
+-- ===========================================================================
+-- Phase 9 — organisations + intra-org read-across. Additive, idempotent.
+--
+-- Until now there were exactly two visibility levels: your own board, and the
+-- founder who sees everyone. That doesn't fit a second company sharing the
+-- instance — its people need to see each OTHER's boards without seeing (or being
+-- seen by) the first company.
+--
+-- An org is just an email domain. `read_across` opts a domain into mutual
+-- visibility between its members; it defaults to FALSE, so adding a domain never
+-- silently widens who can read what. The founder remains global.
+--
+-- What read-across grants is READ ONLY. Writes stay own-only for everyone — the
+-- founder can't move a member's card today and an org peer can't either. The
+-- own-only tables (email_account, push_subscription, attachment) are untouched:
+-- seeing a colleague's pipeline is oversight, holding their mailbox token is not.
+-- ===========================================================================
+CREATE TABLE IF NOT EXISTS org (
+  domain      text PRIMARY KEY,
+  read_across boolean NOT NULL DEFAULT false,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- Which org a user belongs to, derived from their login email's domain.
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS org text;
+UPDATE app_user SET org = lower(split_part(email, '@', 2))
+  WHERE org IS NULL AND position('@' in email) > 0;
+CREATE INDEX IF NOT EXISTS app_user_org_idx ON app_user (org);
+
+/*
+ * True when the caller may read `target`'s rows because they share an org that
+ * has read-across enabled.
+ *
+ * Deliberately derived from app_user + org rather than from a GUC: the app layer
+ * sets app.user_id and app.role, so a bug there could claim a role, but it can
+ * never claim membership of an org it isn't in. Both joins are primary-key
+ * lookups, so this stays cheap per row.
+ */
+CREATE OR REPLACE FUNCTION app_can_read_peer(target uuid) RETURNS boolean
+  LANGUAGE sql STABLE AS
+$$ SELECT EXISTS (
+     SELECT 1
+     FROM app_user me
+     JOIN app_user them ON them.org IS NOT NULL AND them.org = me.org
+     JOIN org o         ON o.domain = me.org AND o.read_across
+     WHERE me.id = app_current_user_id()
+       AND them.id = target
+   ) $$;
+
+-- Widen the READ policies only. Each is own → founder → org peer.
+DROP POLICY IF EXISTS contact_read ON contact;
+CREATE POLICY contact_read ON contact FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id));
+
+DROP POLICY IF EXISTS journal_read ON journal_event;
+CREATE POLICY journal_read ON journal_event FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id));
+
+DROP POLICY IF EXISTS task_read ON task;
+CREATE POLICY task_read ON task FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id));
+
+DROP POLICY IF EXISTS contact_ai_read ON contact_ai;
+CREATE POLICY contact_ai_read ON contact_ai FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id));
+
+DROP POLICY IF EXISTS template_read ON template;
+CREATE POLICY template_read ON template FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id));

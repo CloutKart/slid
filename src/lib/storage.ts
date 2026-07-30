@@ -42,17 +42,55 @@ export function attachmentPath(ownerId: string, attachmentId: string, filename: 
   return `${ownerId}/${attachmentId}/${safe}`;
 }
 
-/** Create the private bucket if it doesn't exist (idempotent). */
-export async function ensureBucket(): Promise<void> {
+/**
+ * Create the private bucket if it doesn't exist (idempotent).
+ *
+ * `file_size_limit` is the only real ceiling on an upload: the browser PUTs
+ * straight to a signed URL, so the `size` it declared to our API is unverified.
+ * Supabase enforcing it server-side is what actually stops a 1 GB upload.
+ *
+ * Memoized — this ran on every single attachment POST, one wasted round-trip
+ * per file. Same lazy-singleton shape as `pool()` in lib/db.ts. A failure is not
+ * cached, so a transient error doesn't poison the process.
+ */
+let _bucketReady: Promise<void> | null = null;
+
+export function ensureBucket(): Promise<void> {
+  _bucketReady ??= createBucket().catch((err) => {
+    _bucketReady = null;
+    throw err;
+  });
+  return _bucketReady;
+}
+
+async function createBucket(): Promise<void> {
   const res = await fetch(`${base()}/storage/v1/bucket`, {
     method: "POST",
     headers: { ...authHeaders(), "content-type": "application/json" },
-    body: JSON.stringify({ id: BUCKET, name: BUCKET, public: false }),
+    body: JSON.stringify({
+      id: BUCKET,
+      name: BUCKET,
+      public: false,
+      file_size_limit: MAX_ATTACHMENT_BYTES,
+    }),
   });
-  // 409 = already exists, which is fine.
-  if (!res.ok && res.status !== 409) {
-    const body = await res.text();
-    if (!body.includes("already exists")) throw new Error(`bucket create ${res.status}: ${body.slice(0, 200)}`);
+  if (res.ok) return;
+
+  // 409 = already exists. Push the size limit onto it anyway — a bucket created
+  // before this limit existed would otherwise stay unbounded forever.
+  const body = await res.text();
+  if (res.status !== 409 && !body.includes("already exists")) {
+    throw new Error(`bucket create ${res.status}: ${body.slice(0, 200)}`);
+  }
+  const update = await fetch(`${base()}/storage/v1/bucket/${BUCKET}`, {
+    method: "PUT",
+    headers: { ...authHeaders(), "content-type": "application/json" },
+    body: JSON.stringify({ public: false, file_size_limit: MAX_ATTACHMENT_BYTES }),
+  });
+  if (!update.ok) {
+    // Non-fatal: uploads still work, they're just not capped at the bucket level
+    // (the send route's own size check still applies).
+    console.error(`bucket size-limit update ${update.status}: ${(await update.text()).slice(0, 160)}`);
   }
 }
 

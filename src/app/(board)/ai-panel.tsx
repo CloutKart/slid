@@ -22,6 +22,20 @@ const STAGE_COLOR: Record<Stage, string> = {
   won: "var(--stage-won)",
 };
 
+/**
+ * Turn a `<input type="date">` value into an absolute instant at 17:00 the
+ * user's LOCAL time — the same convention `parseDuePhrase` uses for the
+ * `/promise … by friday` fast-command. Sending the bare "YYYY-MM-DD" instead
+ * let the server parse it in ITS zone (UTC on Vercel), so a promise due at 5pm
+ * showed up on the wrong day for anyone east of Greenwich.
+ */
+function dueFromDateInput(value: string): string | null {
+  const m = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 17, 0, 0, 0);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 async function post(body: Record<string, unknown>) {
   const res = await fetch("/api/ai", {
     method: "POST",
@@ -166,7 +180,11 @@ export default function AIPanel({
     const res = await fetch("/api/tasks", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ contactId: contact.id, body: newTask.trim(), dueAt: newDue || null }),
+      body: JSON.stringify({
+        contactId: contact.id,
+        body: newTask.trim(),
+        dueAt: dueFromDateInput(newDue),
+      }),
     });
     if (res.ok) {
       const { task } = await res.json();

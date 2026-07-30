@@ -91,9 +91,16 @@ list handed over separately):
    the OAuth consent screen (keep the app internal/testing to avoid verification).
 2. Create a **Pub/Sub topic** and grant `gmail-api-push@system.gserviceaccount.com`
    the Publisher role on it. Set `GMAIL_PUBSUB_TOPIC` to its full path.
-3. Create a **push subscription** to `https://<public-host>/api/gmail/webhook?token=<GMAIL_WEBHOOK_SECRET>`
-   (needs a public HTTPS URL — deploy, or tunnel for dev).
-4. Set `TOKEN_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `GMAIL_WEBHOOK_SECRET`.
+3. Create a **push subscription** to `https://<public-host>/api/gmail/webhook`
+   (needs a public HTTPS URL — deploy, or tunnel for dev). Give it an
+   **OIDC service account** and set the audience to your endpoint URL; slid
+   verifies Google's signature, issuer, audience, and the service-account email
+   on every push. Set `GMAIL_PUBSUB_AUDIENCE` + `GMAIL_PUBSUB_SA_EMAIL` to match.
+   The older `?token=<GMAIL_WEBHOOK_SECRET>` query-secret still works as a
+   fallback during migration — drop it once OIDC is verified.
+   **The webhook fails closed:** with neither credential configured it rejects
+   every request, the same posture as the cron routes.
+4. Set `TOKEN_ENCRYPTION_KEY` (`openssl rand -base64 32`).
 5. Users sign in again (re-consent for the new scope), then click **enable gmail
    replies** on their board to register the watch. Renew the watch daily (it
    expires ≤7 days) — a cron hitting `POST /api/gmail` per user.

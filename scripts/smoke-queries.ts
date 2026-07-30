@@ -60,16 +60,18 @@ async function main() {
   const cannotWrite = await moveCard(FOUNDER, board[0].id, "won");
   check("Founder cannot move a member's card (own-only writes)", cannotWrite === null);
 
+  // listTeam is now the "whose boards may I open" roster rather than a
+  // founder-only call: everyone for the founder, your own org if it has
+  // read-across, otherwise nobody. The seed has 3 cloutkart + 2 tryonepatch.
   const team = await listTeam(FOUNDER);
-  check(`listTeam(founder) returns the 3 seeded users (got ${team.length})`, team.length === 3);
+  check(`listTeam(founder) returns all seeded users (got ${team.length})`, team.length === 5);
+  check("founder roster spans both orgs", new Set(team.map((m) => m.email.split("@")[1])).size === 2);
 
-  let forbidden = false;
-  try {
-    await listTeam(ALICE);
-  } catch {
-    forbidden = true;
-  }
-  check("listTeam(member) is forbidden in app code", forbidden);
+  const memberTeam = await listTeam(ALICE);
+  check(
+    "listTeam(member, org without read-across) is empty — no selector, no leaked emails",
+    memberTeam.length === 0,
+  );
 }
 
 main()

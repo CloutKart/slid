@@ -4,7 +4,7 @@ import { requireSession, AuthError } from "@/lib/session";
 import { ownsContact } from "@/lib/ai-store";
 import { getEmailAccount } from "@/lib/email-account";
 import { getAttachmentsByIds, markAttachmentsSent } from "@/lib/attachments";
-import { downloadObject } from "@/lib/storage";
+import { downloadObject, MAX_ATTACHMENT_BYTES } from "@/lib/storage";
 import {
   buildMimeMessage,
   getThreadReplyHeaders,
@@ -13,7 +13,7 @@ import {
   sendGmailMessage,
   type MailAttachment,
 } from "@/lib/gmail";
-import { addEvent, getBoard, moveCard, setGmailThread } from "@/lib/queries";
+import { addEvent, getContact, moveCard, setGmailThread } from "@/lib/queries";
 import { mdToEmailHtml, mdToPlain } from "@/lib/markdown";
 import type { Identity } from "@/lib/db";
 
@@ -47,7 +47,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     }
     const accessToken = await refreshAccessToken(account.refreshToken);
 
-    const contact = (await getBoard(session, session.userId)).find((c) => c.id === input.contactId);
+    const contact = await getContact(session, input.contactId);
     if (!contact) return NextResponse.json({ error: "not_found" }, { status: 404 });
 
     // Thread onto the existing conversation when there is one.
@@ -66,8 +66,18 @@ export async function POST(req: Request): Promise<NextResponse> {
       }
     }
 
-    // Pull the staged files back out of storage to build the MIME body.
-    const staged = await getAttachmentsByIds(session, input.attachmentIds);
+    // Pull the staged files back out of storage to build the MIME body. Check
+    // the recorded sizes BEFORE downloading: the browser uploads straight to
+    // Supabase, so this function would otherwise pull an oversized payload fully
+    // into memory only for Gmail to reject it.
+    const staged = await getAttachmentsByIds(session, input.contactId, input.attachmentIds);
+    const totalBytes = staged.reduce((n, a) => n + Number(a.size_bytes), 0);
+    if (totalBytes > MAX_ATTACHMENT_BYTES) {
+      return NextResponse.json(
+        { error: "attachments_too_large", detail: `${totalBytes} bytes exceeds the ${MAX_ATTACHMENT_BYTES} limit` },
+        { status: 413 },
+      );
+    }
     const attachments: MailAttachment[] = [];
     for (const a of staged) {
       attachments.push({

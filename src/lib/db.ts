@@ -56,18 +56,43 @@ export async function withUser<T>(
 export async function getOrCreateUser(
   email: string,
   name: string | null,
-): Promise<{ id: string; role: "founder" | "member" }> {
+): Promise<{ id: string; role: "founder" | "member"; org: string; readAcross: boolean }> {
   const founderEmail = (process.env.FOUNDER_EMAIL || "").toLowerCase();
   const normalized = email.toLowerCase();
   const desiredRole = normalized === founderEmail ? "founder" : "member";
+  const org = normalized.slice(normalized.lastIndexOf("@") + 1);
+
+  // ORG_READ_ACROSS is the source of truth for which domains see each other, but
+  // RLS can't read env vars — so login mirrors the flag into the org table, where
+  // app_can_read_peer() enforces it. Domains not listed stay isolated.
+  const readAcross = orgReadAcrossDomains().includes(org);
+  await pool().query(
+    `INSERT INTO org (domain, read_across) VALUES ($1, $2)
+     ON CONFLICT (domain) DO UPDATE SET read_across = EXCLUDED.read_across`,
+    [org, readAcross],
+  );
+
   const res = await pool().query<{ id: string; role: "founder" | "member" }>(
-    `INSERT INTO app_user (email, name, role)
-     VALUES ($1, $2, $3)
+    `INSERT INTO app_user (email, name, role, org)
+     VALUES ($1, $2, $3, $4)
      ON CONFLICT (email) DO UPDATE
        SET name = COALESCE(EXCLUDED.name, app_user.name),
-           role = CASE WHEN EXCLUDED.role = 'founder' THEN 'founder' ELSE app_user.role END
+           role = CASE WHEN EXCLUDED.role = 'founder' THEN 'founder' ELSE app_user.role END,
+           org  = EXCLUDED.org
      RETURNING id, role`,
-    [normalized, name, desiredRole],
+    [normalized, name, desiredRole, org],
   );
-  return res.rows[0];
+  return { ...res.rows[0], org, readAcross };
+}
+
+/** Domains whose members may read each other's boards (comma-separated env). */
+export function orgReadAcrossDomains(): string[] {
+  return [
+    ...new Set(
+      (process.env.ORG_READ_ACROSS || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase().replace(/^@/, ""))
+        .filter(Boolean),
+    ),
+  ];
 }

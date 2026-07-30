@@ -526,7 +526,9 @@ export default function Board({
             </button>
           )}
 
-          {session.role === "founder" && team.length > 0 && (
+          {/* Shown whenever there's more than one board to look at — the founder
+              sees everyone, an org with read-across sees its own people. */}
+          {team.length > 1 && (
             <select
               className={styles.select}
               value={viewOwner}
@@ -1102,6 +1104,7 @@ function CardExpand({
   const [tagInput, setTagInput] = useState("");
   const [showTemplates, setShowTemplates] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [meetingBusy, setMeetingBusy] = useState(false);
   const [accepting, setAccepting] = useState<Stage | null>(null);
   const [choreoBusy, setChoreoBusy] = useState(false);
   // Esc closes the card — unless a nested layer (picker, templates, lightbox)
@@ -1318,6 +1321,67 @@ function CardExpand({
       setDraft("");
     } finally {
       setBusy(false);
+    }
+  }
+
+  /**
+   * Set or move the meeting. When the card is emailable we go through
+   * /api/calendar so the real Google event moves with it (and the join link
+   * stays valid); otherwise there's no event to sync and the local-only PATCH
+   * is all a LinkedIn card needs.
+   */
+  async function setMeeting(at: Date) {
+    if (!contact.email) return onScheduleMeeting(contact.id, at);
+    setMeetingBusy(true);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          contactId: contact.id,
+          title: `Call with ${contact.name}`,
+          startISO: at.toISOString(),
+          attendeeEmail: contact.email,
+          description: `slid — thread with ${contact.name}`,
+        }),
+      });
+      if (!res.ok) {
+        // Calendar is unreachable / not consented — still record the time locally
+        // so the card and Today aren't left wrong.
+        onScheduleMeeting(contact.id, at);
+        toast("meeting set — couldn't reach google calendar", "error");
+        return;
+      }
+      const { contact: updated } = await res.json();
+      if (updated) onEvent(updated);
+      toast(contact.next_meeting_at ? "meeting moved ✓" : "meeting added to calendar ✓");
+    } catch {
+      onScheduleMeeting(contact.id, at);
+      toast("meeting set — couldn't reach google calendar", "error");
+    } finally {
+      setMeetingBusy(false);
+    }
+  }
+
+  /** Clear the meeting, deleting the Calendar event when there is one. */
+  async function clearMeeting() {
+    if (!contact.email) return onScheduleMeeting(contact.id, null);
+    setMeetingBusy(true);
+    try {
+      const res = await fetch(`/api/calendar?contactId=${contact.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        onScheduleMeeting(contact.id, null);
+        toast("meeting cleared — the calendar event may remain", "error");
+        return;
+      }
+      const { contact: updated, eventDeleted } = await res.json();
+      if (updated) onEvent(updated);
+      toast(eventDeleted ? "meeting cleared ✓" : "meeting cleared — the calendar event may remain", eventDeleted ? "info" : "error");
+    } catch {
+      onScheduleMeeting(contact.id, null);
+      toast("meeting cleared — the calendar event may remain", "error");
+    } finally {
+      setMeetingBusy(false);
     }
   }
 
@@ -1540,12 +1604,12 @@ function CardExpand({
 
             <div className={styles.followupRow}>
               <span className={styles.followupLabel}>meeting</span>
-              <button className="btn" onClick={() => setShowPicker(true)}>
+              <button className="btn" disabled={meetingBusy} onClick={() => setShowPicker(true)}>
                 {contact.next_meeting_at ? "reschedule" : "set a time"}
               </button>
               {contact.next_meeting_at && (
-                <button className="btn" onClick={() => onScheduleMeeting(contact.id, null)}>
-                  clear
+                <button className="btn" disabled={meetingBusy} onClick={clearMeeting}>
+                  {meetingBusy ? "…" : "clear"}
                 </button>
               )}
             </div>
@@ -1559,8 +1623,8 @@ function CardExpand({
           title={`meeting with ${contact.name}`}
           onCancel={() => setShowPicker(false)}
           onConfirm={(d) => {
-            onScheduleMeeting(contact.id, d);
             setShowPicker(false);
+            setMeeting(d);
           }}
         />
       )}

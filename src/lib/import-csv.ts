@@ -69,6 +69,10 @@ const HEADER_ALIASES: Record<string, string> = {
 
 export type ImportParse = { contacts: NewContact[]; skipped: number; errors: string[] };
 
+/** Same shape `parseEmail` accepts in lib/gmail.ts — reply matching compares
+ *  against these, so a malformed address here is a card that can never match. */
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 /** Map a CSV (with a header row) to NewContact[]. Combines first/last name and
  *  infers channel (LinkedIn if a profile URL but no email). */
 export function parseImport(text: string): ImportParse {
@@ -78,6 +82,7 @@ export function parseImport(text: string): ImportParse {
   }
   const header = rows[0].map((h) => HEADER_ALIASES[h.trim().toLowerCase()] ?? "");
   const contacts: NewContact[] = [];
+  const errors: string[] = [];
   let skipped = 0;
   for (let r = 1; r < rows.length; r++) {
     const cells = rows[r];
@@ -92,7 +97,11 @@ export function parseImport(text: string): ImportParse {
       continue;
     }
     const linkedin = get("linkedin") || null;
-    const email = get("email") || null;
+    // Drop anything that isn't a real address: storing it would produce a card
+    // that silently never matches an inbound reply.
+    const rawEmail = get("email");
+    const email = rawEmail && EMAIL_RE.test(rawEmail) ? rawEmail : null;
+    if (rawEmail && !email) errors.push(`Ignored an invalid email for "${name}": ${rawEmail.slice(0, 60)}`);
     const raw = get("channel").toLowerCase();
     const channel: Channel =
       raw === "linkedin" || raw === "email" ? (raw as Channel) : linkedin && !email ? "linkedin" : "email";
@@ -106,5 +115,5 @@ export function parseImport(text: string): ImportParse {
       hook: get("hook") || null,
     });
   }
-  return { contacts, skipped, errors: [] };
+  return { contacts, skipped, errors };
 }

@@ -32,5 +32,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON task          TO outreach_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON contact_ai    TO outreach_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON template      TO outreach_app;
 
+-- Phase 7 tables. Own-only at the RLS level (no founder override), same posture
+-- as email_account — but they still need the table-level grant to be reachable
+-- at all. Forgetting these left push + attachments failing with
+-- "permission denied" on any freshly applied database.
+GRANT SELECT, INSERT, UPDATE, DELETE ON push_subscription TO outreach_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON attachment        TO outreach_app;
+
+-- org is config, not user data: not RLS-scoped, like app_user. The app upserts a
+-- row at login so the read-across flag tracks ORG_READ_ACROSS.
+GRANT SELECT, INSERT, UPDATE ON org TO outreach_app;
+
 GRANT EXECUTE ON FUNCTION app_current_user_id() TO outreach_app;
 GRANT EXECUTE ON FUNCTION app_current_role()    TO outreach_app;
+GRANT EXECUTE ON FUNCTION app_can_read_peer(uuid) TO outreach_app;

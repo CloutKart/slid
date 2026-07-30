@@ -24,6 +24,10 @@ const createSchema = z.object({
   channel,
   hook: z.string().max(1000).nullish(),
   email: z.email().nullish().or(z.literal("")),
+  // Zod strips unknown keys rather than erroring, so omitting this silently
+  // dropped the URL the add-card modal sends — and the capture extension matches
+  // on linkedin_url first, so those cards could never be matched.
+  linkedin_url: z.url().max(500).nullish().or(z.literal("")),
 });
 
 const patchSchema = z.discriminatedUnion("action", [

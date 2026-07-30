@@ -16,12 +16,14 @@ import {
 } from "@/lib/email-account";
 import { enrichContact } from "@/lib/ai-enrich";
 import { sendPushToOwner } from "@/lib/push";
+import { authenticatePubSubPush } from "@/lib/pubsub-auth";
 import type { Identity } from "@/lib/db";
 import type { AppSession } from "@/lib/session";
 
-// Gmail Pub/Sub push receiver. Always acks (2xx) once the envelope is read, so a
-// transient error on our side doesn't cause Pub/Sub to redeliver forever; real
-// failures are logged. Never polls Gmail — Google pushes here on new mail.
+// Gmail Pub/Sub push receiver. Authenticated callers are always acked (2xx) once
+// the envelope is read, so a transient error on our side doesn't cause Pub/Sub to
+// redeliver forever; real failures are logged. Unauthenticated callers get a 401.
+// Never polls Gmail — Google pushes here on new mail.
 
 async function processNotification(note: GmailNotification): Promise<void> {
   const ownerId = await ownerForMailbox(note.emailAddress);
@@ -95,11 +97,15 @@ async function processNotification(note: GmailNotification): Promise<void> {
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
-  // Optional shared-secret guard: Pub/Sub push subscriptions can append
-  // ?token=… to the endpoint. Unknown callers are quietly acked.
-  const secret = process.env.GMAIL_WEBHOOK_SECRET;
-  if (secret && new URL(req.url).searchParams.get("token") !== secret) {
-    return NextResponse.json({ ok: true });
+  // Fail CLOSED. An unauthenticated caller who knows a user's email address can
+  // otherwise push a forged envelope and drive that mailbox's stored historyId
+  // past their unread replies, which are then never ingested. Unlike a genuine
+  // Pub/Sub delivery failure, a rejected caller gets a 401 rather than an ack —
+  // Google's own retries only ever see 2xx because its token verifies.
+  const auth = await authenticatePubSubPush(req);
+  if (!auth.ok) {
+    console.warn("[gmail/webhook] rejected:", auth.reason);
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
   let note: GmailNotification | null = null;

@@ -179,7 +179,9 @@ export default function EmailComposer({
   async function addFiles(list: FileList | null) {
     if (!list?.length) return;
     setError(null);
-    const staged = files.reduce((n, f) => n + Number(f.size_bytes), 0);
+    // Running total — must accumulate as we go. Computing it once up front let a
+    // multi-select of N individually-small files sail past the cap together.
+    let staged = files.reduce((n, f) => n + Number(f.size_bytes), 0);
     for (const file of Array.from(list)) {
       if (staged + file.size > MAX_BYTES) {
         setError(`"${file.name}" would push this email past ${humanSize(MAX_BYTES)}.`);
@@ -216,6 +218,7 @@ export default function EmailComposer({
         }
         // Preview instantly from the local file — no need to round-trip a signed URL.
         const localUrl = isImage(file.type) ? URL.createObjectURL(file) : undefined;
+        staged += file.size;
         setFiles((f) => [...f, { ...attachment, previewUrl: null, localUrl }]);
       } finally {
         setUploading((u) => u.filter((n) => n !== file.name));

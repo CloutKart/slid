@@ -13,9 +13,15 @@ export default async function BoardPage({
   if (!session) redirect("/signin");
 
   const { owner } = await searchParams;
-  const viewOwner = resolveViewOwner(session, owner ?? null);
+  // Whose boards this person may open: everyone (founder), their org (read-across),
+  // or just themselves. Fetched before resolving the view so an owner id that
+  // isn't on the roster falls back to their own board instead of rendering an
+  // empty one with a stranger's name in the header.
+  const team = await listTeam(session);
+  const requested = resolveViewOwner(session, owner ?? null);
+  const viewOwner =
+    requested === session.userId || team.some((t) => t.id === requested) ? requested : session.userId;
   const contacts = await getBoard(session, viewOwner);
-  const team = session.role === "founder" ? await listTeam(session) : [];
   const viewOwnerName =
     team.find((t) => t.id === viewOwner)?.name ?? session.name ?? "You";
 

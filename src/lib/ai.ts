@@ -12,11 +12,22 @@ type Provider = { name: string; baseUrl: string; model: string; key: string };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Longest we'll ever wait between attempts, however patient the provider asks
+ *  us to be. A "try again in 300s" hint would otherwise stall a user-facing
+ *  request for five minutes. */
+const MAX_BACKOFF_MS = 8000;
+
+/** How long a single provider call may take before we give up and fail over.
+ *  Drafting is the heavy one (three tones); the small JSON calls are quick. */
+const DEFAULT_TIMEOUT_MS = 12_000;
+const DRAFT_TIMEOUT_MS = 25_000;
+
 /** Parse a rate-limit "Please try again in 940ms / 1.2s" hint into ms. */
 function retryAfterMs(body: string): number | null {
   const m = body.match(/try again in ([\d.]+)\s*(ms|s)/i);
   if (!m) return null;
-  return m[2].toLowerCase() === "s" ? Math.round(parseFloat(m[1]) * 1000) : Math.round(parseFloat(m[1]));
+  const ms = m[2].toLowerCase() === "s" ? parseFloat(m[1]) * 1000 : parseFloat(m[1]);
+  return Number.isFinite(ms) ? Math.round(ms) : null;
 }
 
 /**
@@ -58,25 +69,43 @@ export function aiEnabled(): boolean {
 async function callProvider(
   p: Provider,
   messages: Msg[],
-  opts: { json?: boolean; temperature?: number },
+  opts: { json?: boolean; temperature?: number; timeoutMs?: number },
   isLast: boolean,
 ): Promise<string> {
   const headers: Record<string, string> = { Authorization: `Bearer ${p.key}`, "content-type": "application/json" };
   if (p.baseUrl.includes("openrouter")) headers["X-Title"] = "slid";
   const maxAttempts = isLast ? 6 : 2;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${p.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: p.model,
-        messages,
-        temperature: opts.temperature ?? 0.3,
-        ...(opts.json ? { response_format: { type: "json_object" } } : {}),
-        // OpenRouter-only: route to the highest-throughput backend for the model.
-        ...(p.baseUrl.includes("openrouter") ? { provider: { sort: "throughput" } } : {}),
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${p.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers,
+        // Without a deadline a hung provider holds the request open until the
+        // platform kills the whole function — no fail-over, no error, just a
+        // spinner. A timeout is treated as transient so the chain still spills.
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          model: p.model,
+          messages,
+          temperature: opts.temperature ?? 0.3,
+          ...(opts.json ? { response_format: { type: "json_object" } } : {}),
+          // OpenRouter-only: route to the highest-throughput backend for the model.
+          ...(p.baseUrl.includes("openrouter") ? { provider: { sort: "throughput" } } : {}),
+        }),
+      });
+    } catch (err) {
+      const timedOut = (err as Error)?.name === "TimeoutError" || (err as Error)?.name === "AbortError";
+      const label = timedOut ? `timed out after ${timeoutMs}ms` : `network error: ${(err as Error).message}`;
+      if (attempt < maxAttempts - 1 && !isLast) throw new Error(`${p.name} ${label}`); // spill immediately
+      if (attempt < maxAttempts - 1) {
+        await sleep(Math.min(MAX_BACKOFF_MS, 500 * 2 ** attempt));
+        continue;
+      }
+      throw new Error(`${p.name} ${label}`);
+    }
+
     if (res.ok) {
       const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
       return json.choices?.[0]?.message?.content ?? "";
@@ -85,7 +114,10 @@ async function callProvider(
     const transient = res.status === 429 || res.status >= 500;
     const spillNow = !isLast && res.status === 429; // fail over instantly on rate limit
     if (transient && !spillNow && attempt < maxAttempts - 1) {
-      const wait = (res.status === 429 ? retryAfterMs(body) : null) ?? Math.min(8000, 500 * 2 ** attempt);
+      // The provider's own hint wins, but never past MAX_BACKOFF_MS — a long
+      // "try again in …" is a reason to give up on it, not to sit and wait.
+      const hinted = res.status === 429 ? retryAfterMs(body) : null;
+      const wait = Math.min(MAX_BACKOFF_MS, hinted ?? 500 * 2 ** attempt);
       await sleep(wait + 250);
       continue;
     }
@@ -93,7 +125,10 @@ async function callProvider(
   }
 }
 
-async function groqChat(messages: Msg[], opts: { json?: boolean; temperature?: number } = {}): Promise<string> {
+async function groqChat(
+  messages: Msg[],
+  opts: { json?: boolean; temperature?: number; timeoutMs?: number } = {},
+): Promise<string> {
   const provs = providers();
   if (!provs.length) throw new Error("No AI provider configured (set AI_API_KEY or GROQ_API_KEY)");
   let lastErr: unknown;
@@ -630,7 +665,13 @@ export async function analyzeReply(ctx: LeadContext): Promise<Analysis | null> {
   return parseAnalyze(await groqChat(buildAnalyzePrompt(ctx), { json: true }));
 }
 export async function refineDraft(ctx: LeadContext, current: string, instruction: string): Promise<Draft | null> {
-  return parseRefine(await groqChat(buildRefinePrompt(ctx, current, instruction), { json: true, temperature: 0.5 }));
+  return parseRefine(
+    await groqChat(buildRefinePrompt(ctx, current, instruction), {
+      json: true,
+      temperature: 0.5,
+      timeoutMs: DRAFT_TIMEOUT_MS,
+    }),
+  );
 }
 /** A subject line for the email currently in the composer. */
 export async function suggestSubject(ctx: LeadContext, body: string): Promise<string | null> {
@@ -648,7 +689,9 @@ export async function nlSearchFilter(q: string): Promise<SearchFilter | null> {
  * extra call only when it actually reads like slop.
  */
 async function draftsWithDeslop(ctx: LeadContext, prompt: Msg[]): Promise<Draft[]> {
-  const drafts = parseDrafts(await groqChat(prompt, { json: true, temperature: 0.7 }));
+  const drafts = parseDrafts(
+    await groqChat(prompt, { json: true, temperature: 0.7, timeoutMs: DRAFT_TIMEOUT_MS }),
+  );
   if (drafts.length === 0) return drafts;
 
   const reasons = [...new Set(drafts.flatMap((d) => checkTemplated(d.text).reasons))];
@@ -656,7 +699,11 @@ async function draftsWithDeslop(ctx: LeadContext, prompt: Msg[]): Promise<Draft[
 
   try {
     const rewritten = parseDrafts(
-      await groqChat(buildDeslopPrompt(ctx, drafts, reasons), { json: true, temperature: 0.7 }),
+      await groqChat(buildDeslopPrompt(ctx, drafts, reasons), {
+        json: true,
+        temperature: 0.7,
+        timeoutMs: DRAFT_TIMEOUT_MS,
+      }),
     );
     if (rewritten.length === 0) return drafts;
     // Only keep the rewrite if it's actually cleaner — never regress.

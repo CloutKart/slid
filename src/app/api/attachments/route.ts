@@ -28,9 +28,10 @@ import type { AttachmentPreview } from "@/lib/types";
 function fail(err: unknown): NextResponse {
   if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid" }, { status: 400 });
+  // Logged server-side only: this path surfaces raw Postgres / Supabase Storage
+  // messages, which is more than the browser needs to know.
   console.error("attachments route error:", err);
-  const detail = err instanceof Error ? err.message : "server_error";
-  return NextResponse.json({ error: "server_error", detail }, { status: 500 });
+  return NextResponse.json({ error: "server_error" }, { status: 500 });
 }
 
 const createSchema = z.object({

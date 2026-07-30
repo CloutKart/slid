@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from "node:crypto";
 
 // AES-256-GCM token encryption. `gmail.readonly` tokens open a real mailbox, so
 // they are stored as ciphertext (bytea) in email_account and never logged.
@@ -16,6 +16,18 @@ function key(): Buffer {
     throw new Error("TOKEN_ENCRYPTION_KEY must be 32 bytes, base64-encoded (openssl rand -base64 32)");
   }
   return buf;
+}
+
+/**
+ * Constant-time string compare for shared secrets (webhook + cron tokens).
+ * `timingSafeEqual` throws on a length mismatch and the lengths themselves are
+ * not secret, so compare those first and return early.
+ */
+export function constantTimeEquals(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
 export function encryptToken(plaintext: string): Buffer {

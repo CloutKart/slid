@@ -19,6 +19,18 @@ export async function getBoard(session: AppSession, ownerId: string): Promise<Co
   });
 }
 
+/** One card by id. RLS decides visibility (own-or-founder read), so a member
+ *  asking for someone else's contact simply gets null. */
+export async function getContact(session: AppSession, contactId: string): Promise<Contact | null> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<Contact>(
+      `SELECT ${CONTACT_COLS} FROM contact WHERE id = $1`,
+      [contactId],
+    );
+    return res.rows[0] ?? null;
+  });
+}
+
 /** Create a queued contact on the caller's own board (writes are own-only). */
 export async function addContact(session: AppSession, input: NewContact): Promise<Contact> {
   return withUser(identity(session), async (client) => {
@@ -46,6 +58,52 @@ export async function addContact(session: AppSession, input: NewContact): Promis
       );
     }
     return contact;
+  });
+}
+
+/**
+ * Bulk-create contacts on the caller's own board in ONE transaction.
+ *
+ * The import route used to call addContact per row, and each of those opens its
+ * own transaction — a few hundred leads meant a few hundred round-trips and a
+ * serverless timeout. Hooks still become `note` events, inserted in the same
+ * transaction so a partial import can't leave cards without their journal line.
+ */
+export async function addContactsBulk(
+  session: AppSession,
+  inputs: NewContact[],
+): Promise<Contact[]> {
+  if (inputs.length === 0) return [];
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<Contact>(
+      `INSERT INTO contact (owner_id, name, company, role_title, channel, stage, digest, email, linkedin_url)
+       SELECT $1, name, company, role_title, channel, 'queued', digest, email, linkedin_url
+       FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+            AS t(name, company, role_title, channel, digest, email, linkedin_url)
+       RETURNING ${CONTACT_COLS}`,
+      [
+        session.userId,
+        inputs.map((i) => i.name),
+        inputs.map((i) => i.company ?? null),
+        inputs.map((i) => i.role_title ?? null),
+        inputs.map((i) => i.channel),
+        inputs.map((i) => i.hook?.trim() || null),
+        inputs.map((i) => i.email?.trim().toLowerCase() || null),
+        inputs.map((i) => i.linkedin_url?.trim() || null),
+      ],
+    );
+
+    // One `note` per card that came with a hook — same as addContact does.
+    const withHooks = res.rows.filter((c) => c.digest);
+    if (withHooks.length > 0) {
+      await client.query(
+        `INSERT INTO journal_event (contact_id, owner_id, kind, body)
+         SELECT id, $1, 'note', body
+         FROM unnest($2::uuid[], $3::text[]) AS t(id, body)`,
+        [session.userId, withHooks.map((c) => c.id), withHooks.map((c) => c.digest)],
+      );
+    }
+    return res.rows;
   });
 }
 
@@ -164,15 +222,32 @@ export async function unsnoozeCard(session: AppSession, contactId: string): Prom
   });
 }
 
+/** The Google Calendar event this card's meeting came from, if "add to calendar"
+ *  created one. Lets the calendar route PATCH the real event on a reschedule
+ *  instead of leaving it stranded at the old time. */
+export async function getCalendarEventId(
+  session: AppSession,
+  contactId: string,
+): Promise<string | null> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<{ google_event_id: string | null }>(
+      `SELECT google_event_id FROM contact WHERE id = $1`,
+      [contactId],
+    );
+    return res.rows[0]?.google_event_id ?? null;
+  });
+}
+
 /** Set (or clear, with null) an upcoming meeting time; logs a meeting event.
- *  `link` is the one-click join URL from "add to calendar". Omit it to leave any
- *  existing link untouched (e.g. a manual time tweak); clearing the meeting
- *  clears the link too. */
+ *  `link` is the one-click join URL from "add to calendar" and `eventId` the
+ *  Calendar event behind it. Omit them to leave the existing values untouched
+ *  (e.g. a manual time tweak); clearing the meeting clears both. */
 export async function scheduleMeeting(
   session: AppSession,
   contactId: string,
   at: Date | null,
   link?: string | null,
+  eventId?: string | null,
 ): Promise<Contact | null> {
   return withUser(identity(session), async (client) => {
     const res = await client.query<Contact>(
@@ -182,9 +257,13 @@ export async function scheduleMeeting(
              WHEN $2::timestamptz IS NULL THEN NULL
              WHEN $3::text IS NOT NULL THEN $3
              ELSE next_meeting_link END,
+           google_event_id = CASE
+             WHEN $2::timestamptz IS NULL THEN NULL
+             WHEN $4::text IS NOT NULL THEN $4
+             ELSE google_event_id END,
            last_activity_at = now()
        WHERE id = $1 RETURNING ${CONTACT_COLS}`,
-      [contactId, at ? at.toISOString() : null, link ?? null],
+      [contactId, at ? at.toISOString() : null, link ?? null, eventId ?? null],
     );
     if (res.rowCount === 0) return null;
     if (at) {
@@ -234,12 +313,33 @@ export async function getContactJournal(
   });
 }
 
-/** Founder-only team roster for the owner selector. app_user is not RLS-scoped,
- *  so the founder-only guard lives here in app code (brief §8). */
+/**
+ * The roster for the owner selector — i.e. whose boards this caller may open.
+ *
+ * A founder gets everyone. A member of a read-across org gets THEIR ORG ONLY;
+ * scoping matters here because this returns names and email addresses, so an
+ * unscoped list would leak the other company's people even though RLS would have
+ * kept their pipeline data hidden. Everyone else gets an empty roster and no
+ * selector. app_user is not RLS-scoped, so this guard lives in app code (brief §8).
+ */
 export async function listTeam(session: AppSession): Promise<TeamMember[]> {
-  if (session.role !== "founder") throw new Error("FORBIDDEN");
+  if (session.role === "founder") {
+    const res = await pool().query<TeamMember>(
+      `SELECT id, name, email, role FROM app_user ORDER BY (role = 'founder') DESC, name ASC`,
+    );
+    return res.rows;
+  }
+
+  // Re-read the flag from the DB rather than trusting the session's cached copy,
+  // so revoking a domain's read-across takes effect without waiting for re-login.
   const res = await pool().query<TeamMember>(
-    `SELECT id, name, email, role FROM app_user ORDER BY (role = 'founder') DESC, name ASC`,
+    `SELECT u.id, u.name, u.email, u.role
+     FROM app_user u
+     JOIN app_user me ON me.id = $1
+     JOIN org o       ON o.domain = me.org AND o.read_across
+     WHERE u.org = me.org
+     ORDER BY (u.id = $1) DESC, u.name ASC`,
+    [session.userId],
   );
   return res.rows;
 }

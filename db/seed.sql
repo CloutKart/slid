@@ -5,12 +5,26 @@
 -- policies. We set the identity GUCs per block via set_config(...) so each
 -- user's rows are inserted "as" that user. Idempotent via ON CONFLICT (id).
 
+-- Orgs. cloutkart.com keeps the original model (only the founder reads across);
+-- tryonepatch.com is a second company whose members see each other but never
+-- cloutkart's boards — the pairing rls-test asserts in both directions.
+INSERT INTO org (domain, read_across) VALUES
+  ('cloutkart.com',   false),
+  ('tryonepatch.com', true)
+ON CONFLICT (domain) DO UPDATE SET read_across = EXCLUDED.read_across;
+
 -- Users (app_user is not RLS-scoped)
 INSERT INTO app_user (id, email, name, role) VALUES
   ('00000000-0000-0000-0000-000000000001', 'founder@cloutkart.com', 'Priya', 'founder'),
   ('00000000-0000-0000-0000-00000000000a', 'alice@cloutkart.com',   'Alice', 'member'),
-  ('00000000-0000-0000-0000-00000000000b', 'bob@cloutkart.com',     'Bob',   'member')
+  ('00000000-0000-0000-0000-00000000000b', 'bob@cloutkart.com',     'Bob',   'member'),
+  ('00000000-0000-0000-0000-00000000000c', 'carol@tryonepatch.com', 'Carol', 'member'),
+  ('00000000-0000-0000-0000-00000000000d', 'dev@tryonepatch.com',   'Dev',   'member')
 ON CONFLICT (id) DO NOTHING;
+
+-- org is derived from the email domain (schema.sql backfills, this keeps the
+-- seeded rows correct on a re-run).
+UPDATE app_user SET org = lower(split_part(email, '@', 2)) WHERE org IS DISTINCT FROM lower(split_part(email, '@', 2));
 
 -- Demo ingest token for Alice (the capture extension authenticates with this).
 UPDATE app_user SET ingest_token = 'alice-ingest-demo-token'
@@ -114,6 +128,23 @@ ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO email_account (id, owner_id, provider, email) VALUES
   ('be000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-00000000000b', 'gmail', 'bob@cloutkart.com')
+ON CONFLICT (id) DO NOTHING;
+
+-- ---- Carol's board (tryonepatch.com) -------------------------------------
+-- Exists so the org read-across path has something real to read: Dev must see
+-- this card, while Alice and Bob (cloutkart.com) must not.
+SELECT set_config('app.user_id', '00000000-0000-0000-0000-00000000000c', false);
+SELECT set_config('app.role', 'member', false);
+
+INSERT INTO contact (id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email) VALUES
+  ('c0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000000c',
+   'Priya Nair', 'Patchwork Retail', 'Buyer', 'email', 'contacted',
+   'Sent the onepatch pilot deck — awaiting a read', false, now() - interval '2 days', 'priya@patchworkretail.com')
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO journal_event (id, contact_id, owner_id, kind, body, occurred_at) VALUES
+  ('c1000000-0000-0000-0000-000000000001', 'c0000000-0000-0000-0000-000000000001',
+   '00000000-0000-0000-0000-00000000000c', 'sent', 'Sent the pilot deck', now() - interval '2 days')
 ON CONFLICT (id) DO NOTHING;
 
 -- Reset the session GUCs so nothing leaks past seeding.

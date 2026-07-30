@@ -5,6 +5,11 @@ declare module "next-auth" {
     user: {
       id: string;
       role: "founder" | "member";
+      /** The user's email domain — their organisation. */
+      org: string | null;
+      /** Whether that org's members may read each other's boards (UI hint only;
+       *  RLS is the enforcement — see db/schema.sql app_can_read_peer). */
+      orgReadAcross: boolean;
     } & DefaultSession["user"];
   }
 }

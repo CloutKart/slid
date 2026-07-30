@@ -214,18 +214,30 @@ export async function addTask(
   dueAt?: Date | null,
 ): Promise<Task | null> {
   return withUser(identity(session), async (client) => {
-    // Ownership gate: a writeable UPDATE first so a non-owner can't attach tasks.
+    // Ownership gate: RLS would reject the insert anyway, but checking first
+    // lets the caller distinguish "not yours" from a real failure.
     const owned = await client.query(`SELECT 1 FROM contact WHERE id = $1 AND owner_id = $2`, [
       contactId,
       session.userId,
     ]);
     if (owned.rowCount === 0) return null;
+    // AI tasks are re-derived from the same reply on every `analyze`, so they
+    // upsert against task_ai_body_uk instead of piling up. Manual tasks are left
+    // free to repeat — writing "send the deck" twice is a legitimate thing to do.
     const res = await client.query<Task>(
       `INSERT INTO task (contact_id, owner_id, body, source, due_at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (contact_id, lower(body)) WHERE source = 'ai' DO NOTHING
        RETURNING id, contact_id, owner_id, body, done, source, due_at, created_at`,
       [contactId, session.userId, body, source, dueAt ? dueAt.toISOString() : null],
     );
-    return res.rows[0];
+    if (res.rows[0]) return res.rows[0];
+    // Conflict: hand back the row that already exists so callers see a task.
+    const existing = await client.query<Task>(
+      `SELECT id, contact_id, owner_id, body, done, source, due_at, created_at
+       FROM task WHERE contact_id = $1 AND source = 'ai' AND lower(body) = lower($2)`,
+      [contactId, body],
+    );
+    return existing.rows[0] ?? null;
   });
 }
 

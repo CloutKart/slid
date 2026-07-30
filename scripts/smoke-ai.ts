@@ -299,6 +299,23 @@ async function dbChecks() {
     const done = await setTaskDone(ALICE, t.id, true);
     check("setTaskDone toggles", done?.done === true);
   }
+
+  // AI tasks are re-extracted from the same reply every time the user hits
+  // "analyze", so they must be idempotent — the list used to double each run.
+  const aiBody = "Send the Q3 pricing sheet";
+  const first = await addTask(ALICE, MARCUS_ID, aiBody, "ai");
+  const second = await addTask(ALICE, MARCUS_ID, aiBody, "ai");
+  const thirdCased = await addTask(ALICE, MARCUS_ID, aiBody.toUpperCase(), "ai");
+  const aiDupes = (await listTasks(ALICE, MARCUS_ID)).filter(
+    (x) => x.source === "ai" && x.body.toLowerCase() === aiBody.toLowerCase(),
+  );
+  check("re-adding the same AI task does not duplicate", aiDupes.length === 1);
+  check("the existing AI task is handed back, not null", second?.id === first?.id);
+  check("dedupe is case-insensitive", thirdCased?.id === first?.id);
+  // Manual tasks are deliberately still free to repeat.
+  const m1 = await addTask(ALICE, MARCUS_ID, "Chase the invoice", "manual");
+  const m2 = await addTask(ALICE, MARCUS_ID, "Chase the invoice", "manual");
+  check("manual tasks may still repeat", !!m1 && !!m2 && m1.id !== m2.id);
   await setDigest(ALICE, MARCUS_ID, "Interested — asked about turnaround");
   const board = await getBoard(ALICE, ALICE.userId);
   const marcus = board.find((c) => c.id === MARCUS_ID);

@@ -11,9 +11,11 @@
  */
 import { decryptToken, encryptToken } from "@/lib/crypto";
 import {
+  buildMimeMessage,
   cleanBody,
   decodeEntities,
   decodePubSub,
+  encodeHeaderValue,
   extractBody,
   isInboundReply,
   parseCalendarNotice,
@@ -118,6 +120,39 @@ async function main() {
     parseCalendarNotice({ from: "calendar-notification@google.com", subject: "Invitation: Sync", hasCalendarPart: false })?.summary.startsWith("📅") === true,
   );
   check("a normal reply is not a calendar notice", parseCalendarNotice({ from: "Lucas <lucas@x.co>", subject: "Re: intro", hasCalendarPart: false }) === null);
+
+  console.log("outbound MIME header safety:");
+  const injected = buildMimeMessage({
+    from: "alice@cloutkart.com",
+    to: "lucas@nordicstudio.co",
+    // A newline here used to end the Subject header and start a new one.
+    subject: "Pricing\r\nBcc: attacker@evil.test",
+    text: "body",
+  }).toString("utf8");
+  const headerBlock = injected.split("\r\n\r\n")[0];
+  check("CRLF in the subject cannot inject a header", !/^bcc:/im.test(headerBlock));
+  check("subject survives as a single folded header", headerBlock.includes("Subject: Pricing Bcc: attacker@evil.test"));
+
+  check(
+    "a quote in a filename is encoded, not left to break the param",
+    !buildMimeMessage({
+      from: "alice@cloutkart.com",
+      to: "lucas@nordicstudio.co",
+      subject: "deck",
+      text: "body",
+      attachments: [{ filename: 'we"ird.pdf', mimeType: "application/pdf", content: Buffer.from("x") }],
+    })
+      .toString("utf8")
+      .includes('filename="we"ird.pdf"'),
+  );
+  check("plain ASCII subjects are left alone", encodeHeaderValue("Quick pricing question") === "Quick pricing question");
+  check("non-ASCII is RFC-2047 encoded", encodeHeaderValue("café ☕").startsWith("=?UTF-8?B?"));
+  check(
+    "long non-ASCII folds into words within the 75-char limit",
+    encodeHeaderValue("héllo ".repeat(40))
+      .split("\r\n ")
+      .every((w) => w.length <= 75),
+  );
 
   console.log("email-account (tokens encrypted at rest):");
   await saveEmailAccount(ALICE_IDN, {

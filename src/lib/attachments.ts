@@ -42,13 +42,20 @@ export async function listPendingAttachments(session: AppSession, contactId: str
   });
 }
 
-/** Resolve the given ids, but only the caller's own, still-pending ones. */
-export async function getAttachmentsByIds(session: AppSession, ids: string[]): Promise<Attachment[]> {
+/** Resolve the given ids — but only the caller's own, still-pending files that
+ *  were staged for THIS card, so a file attached to one thread can't be sent out
+ *  on another. */
+export async function getAttachmentsByIds(
+  session: AppSession,
+  contactId: string,
+  ids: string[],
+): Promise<Attachment[]> {
   if (ids.length === 0) return [];
   return withUser(identity(session), async (client) => {
     const res = await client.query<Attachment>(
-      `SELECT ${COLS} FROM attachment WHERE id = ANY($1::uuid[]) AND sent = false`,
-      [ids],
+      `SELECT ${COLS} FROM attachment
+       WHERE id = ANY($1::uuid[]) AND contact_id = $2 AND sent = false`,
+      [ids, contactId],
     );
     return res.rows;
   });

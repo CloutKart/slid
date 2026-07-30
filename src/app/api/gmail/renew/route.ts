@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { renewAllWatches } from "@/lib/email-account";
+import { constantTimeEquals } from "@/lib/crypto";
 
 // GET /api/gmail/renew — daily Vercel Cron (see vercel.json). Re-registers every
 // connected mailbox's Gmail watch, which otherwise expires within 7 days and
@@ -14,7 +15,7 @@ export async function GET(req: Request): Promise<NextResponse> {
   if (!secret) {
     return NextResponse.json({ error: "cron_not_configured" }, { status: 503 });
   }
-  if (req.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!constantTimeEquals(req.headers.get("authorization"), `Bearer ${secret}`)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 

@@ -292,10 +292,33 @@ export type MimeInput = {
   attachments?: MailAttachment[];
 };
 
-/** RFC-2047 encode a header value when it isn't plain ASCII (names, subjects). */
+/**
+ * Make a string safe to drop into a header (subjects, attachment filenames).
+ *
+ * Two jobs:
+ *  - **Strip CR/LF.** A newline in a header value ends the header and starts a
+ *    new one — a stray "\n" in an AI-suggested subject would either corrupt the
+ *    message or inject a header outright. Folding whitespace is collapsed to a
+ *    single space.
+ *  - **RFC-2047 encode** anything that isn't plain ASCII, or that contains a
+ *    quote/backslash (which would otherwise break the quoted `name=` and
+ *    `filename=` parameters). Encoded words are capped at the RFC's 75-char
+ *    limit and emitted as a folded sequence rather than one oversized word.
+ */
 export function encodeHeaderValue(value: string): string {
-  const ascii = Buffer.from(value, "utf8").every((b) => b < 128);
-  return ascii ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
+  const clean = value.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  const bytes = Buffer.from(clean, "utf8");
+  if (bytes.every((b) => b >= 32 && b < 127) && !/["\\]/.test(clean)) return clean;
+
+  // "=?UTF-8?B?" + "?=" is 12 chars, so keep each word's base64 under 63 and
+  // never split a multi-byte character across two words.
+  const MAX_B64 = 60; // multiple of 4 → whole base64 quanta → whole input triples
+  const words: string[] = [];
+  for (let i = 0; i < bytes.length; i += (MAX_B64 / 4) * 3) {
+    const slice = bytes.subarray(i, i + (MAX_B64 / 4) * 3);
+    words.push(`=?UTF-8?B?${slice.toString("base64")}?=`);
+  }
+  return words.join("\r\n ");
 }
 
 /** base64 wrapped at 76 chars, as RFC 2045 requires for transport. */
