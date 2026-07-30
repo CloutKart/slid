@@ -3,13 +3,16 @@ import {
   decodePubSub,
   getMessage,
   isInboundReply,
+  isOutboundSend,
   listAddedMessages,
+  outboundVerdict,
   refreshAccessToken,
   type GmailNotification,
 } from "@/lib/gmail";
 import {
   applyCalendarNotice,
   applyInboundReply,
+  applyOutboundSend,
   getEmailAccount,
   ownerForMailbox,
   updateHistoryId,
@@ -52,6 +55,27 @@ async function processNotification(note: GmailNotification): Promise<void> {
   const matched = new Set<string>();
   for (const ref of added) {
     const msg = await getMessage(accessToken, ref.id);
+
+    // Mail the user sent themselves, from Gmail rather than from slid. Journal
+    // it onto the matching card — and when it's a fresh thread to someone new,
+    // create that card already in `contacted`, since they have been reached out
+    // to. outboundVerdict is what keeps colleagues, group mail and robots out.
+    if (isOutboundSend(msg, account.email)) {
+      const verdict = outboundVerdict(msg, account.email);
+      const recipients = verdict.capture ? verdict.recipients : msg.toRecipients.slice(0, 1);
+      for (const recipient of recipients) {
+        await applyOutboundSend(ownerId, {
+          recipient,
+          threadId: msg.threadId,
+          messageId: verdict.capture && recipients.length > 1 ? `${msg.id}:${recipient.email}` : msg.id,
+          snippet: msg.body || msg.snippet,
+          subject: msg.subject,
+          mayCreate: verdict.capture,
+        }).catch((err) => console.error("applyOutboundSend failed:", err));
+      }
+      continue;
+    }
+
     if (!isInboundReply(msg, account.email)) continue;
     // Calendar RSVP/invite notifications: log a one-line touch, never treat them
     // as a prospect reply (no unread, no stage move, no AI enrichment).

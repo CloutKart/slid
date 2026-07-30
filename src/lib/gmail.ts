@@ -41,6 +41,11 @@ export type ParsedMessage = {
   threadId: string;
   from: string | null;
   fromEmail: string | null;
+  /** Parsed To: header — who a SENT message went to (see outboundVerdict). */
+  toRecipients: Recipient[];
+  /** Set when this message answers another; its absence is what marks a message
+   *  as the START of a thread, i.e. outreach rather than a reply. */
+  inReplyTo: string | null;
   subject: string | null;
   snippet: string;
   /** The reply's actual text: text/plain body, quoted history stripped, entities
@@ -72,6 +77,102 @@ export function isInboundReply(msg: ParsedMessage, mailbox: string): boolean {
   if (msg.labelIds.includes("SENT") || msg.labelIds.includes("DRAFT")) return false;
   if (!msg.fromEmail) return false;
   return msg.fromEmail !== mailbox.toLowerCase();
+}
+
+// ---- Outbound capture (pure) ----------------------------------------------
+// Email you send from Gmail directly never touches slid, so the board silently
+// under-reports your pipeline. Watching SENT closes that — but your Sent folder
+// is not a prospect list. It also holds mail to your co-founder, your accountant,
+// and every "thanks!" you've ever written, so the rules below are deliberately
+// strict: only a NEW thread, to a SMALL number of people, OUTSIDE your own
+// domain, none of them robots. Everything else is either journaled onto a card
+// that already exists or ignored.
+
+export type Recipient = { name: string | null; email: string };
+
+/** Local-parts that are plainly machinery, not a person worth tracking. */
+const AUTOMATED_LOCALPARTS =
+  /^(no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|bounce[s]?|notifications?|automated|alerts?|noreply)$/i;
+
+/** At most this many To: recipients before we treat it as a group mail. */
+export const MAX_OUTBOUND_RECIPIENTS = 3;
+
+/**
+ * Split a To/Cc header into recipients, honouring quoted display names that
+ * contain commas ("Meyer, Lucas" <lucas@x.co>) — splitting naively on "," turns
+ * one person into two broken halves.
+ */
+export function parseRecipients(header: string | null): Recipient[] {
+  if (!header) return [];
+  const parts: string[] = [];
+  let buf = "";
+  let inQuotes = false;
+  let inAngle = false;
+  for (const ch of header) {
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (ch === "<") inAngle = true;
+    else if (ch === ">") inAngle = false;
+    if (ch === "," && !inQuotes && !inAngle) {
+      parts.push(buf);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  parts.push(buf);
+
+  const out: Recipient[] = [];
+  const seen = new Set<string>();
+  for (const raw of parts) {
+    const email = parseEmail(raw);
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    out.push({ name: parseName(raw), email });
+  }
+  return out;
+}
+
+/** True if this message is one the mailbox owner sent themselves. */
+export function isOutboundSend(msg: ParsedMessage, mailbox: string): boolean {
+  if (!msg.labelIds.includes("SENT")) return false;
+  if (msg.labelIds.includes("DRAFT")) return false;
+  if (!msg.fromEmail) return false;
+  return msg.fromEmail === mailbox.toLowerCase();
+}
+
+/** The domain half of an address, lowercased. */
+export function domainOf(email: string): string {
+  return email.slice(email.lastIndexOf("@") + 1).toLowerCase();
+}
+
+export type OutboundVerdict =
+  | { capture: true; recipients: Recipient[] }
+  | { capture: false; reason: string };
+
+/**
+ * Decide whether a sent message should be allowed to CREATE cards.
+ *
+ * Says no to: replies (you didn't start it — that's a conversation someone else
+ * opened, not outreach), group mail, your own colleagues, and robots. Note that
+ * a "no" here only blocks card CREATION — the caller still journals the send
+ * onto a card that already exists, which is how follow-ups keep their history.
+ */
+export function outboundVerdict(msg: ParsedMessage, mailbox: string): OutboundVerdict {
+  if (msg.inReplyTo) return { capture: false, reason: "reply, not a new thread" };
+
+  const all = msg.toRecipients;
+  if (all.length === 0) return { capture: false, reason: "no To: recipients" };
+  if (all.length > MAX_OUTBOUND_RECIPIENTS) return { capture: false, reason: "group mail" };
+
+  const ownDomain = domainOf(mailbox);
+  const recipients = all.filter((r) => {
+    if (r.email === mailbox.toLowerCase()) return false; // a note to yourself
+    if (domainOf(r.email) === ownDomain) return false; // a colleague
+    return !AUTOMATED_LOCALPARTS.test(r.email.slice(0, r.email.lastIndexOf("@")));
+  });
+  if (recipients.length === 0) return { capture: false, reason: "internal or automated recipients only" };
+
+  return { capture: true, recipients };
 }
 
 // ---- Reply body extraction (pure) -----------------------------------------
@@ -231,14 +332,16 @@ async function gapi<T>(accessToken: string, path: string, init?: RequestInit): P
   return res.json() as Promise<T>;
 }
 
-/** Register a mailbox watch against a Pub/Sub topic. Expires within 7 days. */
+/** Register a mailbox watch against a Pub/Sub topic. Expires within 7 days.
+ *  SENT is watched alongside INBOX so outreach you send straight from Gmail —
+ *  never touching slid — still lands on the board (see applyOutboundSend). */
 export async function watchMailbox(
   accessToken: string,
   topicName: string,
 ): Promise<{ historyId: string; expiration: string }> {
   return gapi(accessToken, "/watch", {
     method: "POST",
-    body: JSON.stringify({ topicName, labelIds: ["INBOX"], labelFilterAction: "include" }),
+    body: JSON.stringify({ topicName, labelIds: ["INBOX", "SENT"], labelFilterAction: "include" }),
   });
 }
 
@@ -509,6 +612,8 @@ export async function getMessage(accessToken: string, id: string): Promise<Parse
     threadId: json.threadId,
     from,
     fromEmail: parseEmail(from),
+    toRecipients: parseRecipients(header("to")),
+    inReplyTo: header("in-reply-to"),
     subject,
     snippet,
     body: body || snippet,

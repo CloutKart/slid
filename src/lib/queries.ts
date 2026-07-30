@@ -129,11 +129,18 @@ export async function moveCard(
 }
 
 /** Append a journal touch (log message/meeting/note) and bump activity. */
+/** Append a journal touch (log message/meeting/note) and bump activity.
+ *
+ *  `externalId` stamps the touch with the provider's own id — pass the Gmail
+ *  message id when we sent the mail ourselves, so the SENT copy that comes back
+ *  through the webhook conflicts on (owner_id, external_id) and is dropped
+ *  instead of journaling the same email twice. */
 export async function addEvent(
   session: AppSession,
   contactId: string,
   kind: Extract<EventKind, "sent" | "meeting" | "note" | "call">,
   body: string,
+  externalId?: string | null,
 ): Promise<JournalEvent | null> {
   return withUser(identity(session), async (client) => {
     // Enforce ownership via a writeable-scoped UPDATE first (RLS gate).
@@ -143,12 +150,13 @@ export async function addEvent(
     );
     if (owned.rowCount === 0) return null;
     const res = await client.query<JournalEvent>(
-      `INSERT INTO journal_event (contact_id, owner_id, kind, body)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (owner_id, external_id) DO NOTHING
        RETURNING id, contact_id, owner_id, kind, body, occurred_at`,
-      [contactId, session.userId, kind, body],
+      [contactId, session.userId, kind, body, externalId ?? null],
     );
-    return res.rows[0];
+    return res.rows[0] ?? null;
   });
 }
 

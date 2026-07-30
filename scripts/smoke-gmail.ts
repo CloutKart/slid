@@ -18,19 +18,23 @@ import {
   encodeHeaderValue,
   extractBody,
   isInboundReply,
+  isOutboundSend,
+  outboundVerdict,
   parseCalendarNotice,
   parseEmail,
   parseName,
+  parseRecipients,
   stripQuotedReply,
   type ParsedMessage,
 } from "@/lib/gmail";
 import {
   applyInboundReply,
+  applyOutboundSend,
   getEmailAccount,
   ownerForMailbox,
   saveEmailAccount,
 } from "@/lib/email-account";
-import { getBoard } from "@/lib/queries";
+import { addContact, getBoard, logReply } from "@/lib/queries";
 import type { AppSession } from "@/lib/session";
 import type { Identity } from "@/lib/db";
 
@@ -56,6 +60,8 @@ function makeMsg(over: Partial<ParsedMessage>): ParsedMessage {
     threadId: "t1",
     from: "Lucas <lucas@nordicstudio.co>",
     fromEmail: "lucas@nordicstudio.co",
+    toRecipients: [],
+    inReplyTo: null,
     subject: "Re: intro",
     snippet: "Sounds great, what's turnaround?",
     body: "Sounds great, what's turnaround?",
@@ -121,6 +127,71 @@ async function main() {
   );
   check("a normal reply is not a calendar notice", parseCalendarNotice({ from: "Lucas <lucas@x.co>", subject: "Re: intro", hasCalendarPart: false }) === null);
 
+  console.log("recipient parsing:");
+  check(
+    "quoted display name containing a comma stays ONE person",
+    parseRecipients('"Meyer, Lucas" <lucas@nordicstudio.co>, sofia@bloomdtc.com').length === 2,
+  );
+  check(
+    "…and keeps the right name/address",
+    parseRecipients('"Meyer, Lucas" <lucas@nordicstudio.co>')[0]?.email === "lucas@nordicstudio.co",
+  );
+  check("bare addresses parse", parseRecipients("a@x.co, b@y.co").map((r) => r.email).join(",") === "a@x.co,b@y.co");
+  check("duplicates collapse", parseRecipients("a@x.co, A@X.co").length === 1);
+  check("empty header → none", parseRecipients(null).length === 0);
+
+  console.log("sent-capture rules (what may create a card):");
+  const MB = "alice@cloutkart.com";
+  const sent = (over: Partial<ParsedMessage>) =>
+    makeMsg({ from: `Alice <${MB}>`, fromEmail: MB, labelIds: ["SENT"], inReplyTo: null, ...over });
+
+  check("our own send is recognised as outbound", isOutboundSend(sent({}), MB));
+  check("an inbound message is not outbound", !isOutboundSend(makeMsg({}), MB));
+  check("a draft is never outbound", !isOutboundSend(sent({ labelIds: ["SENT", "DRAFT"] }), MB));
+  check("an outbound send is not treated as an inbound reply", !isInboundReply(sent({}), MB));
+
+  const v = (over: Partial<ParsedMessage>) => outboundVerdict(sent(over), MB);
+  check(
+    "new thread to one external person → CREATE",
+    v({ toRecipients: parseRecipients("Lucas <lucas@nordicstudio.co>") }).capture === true,
+  );
+  check(
+    "reply → no card (you didn't start it)",
+    v({ toRecipients: parseRecipients("lucas@nordicstudio.co"), inReplyTo: "<abc@mail>" }).capture === false,
+  );
+  check(
+    "colleague on your own domain → no card",
+    v({ toRecipients: parseRecipients("bob@cloutkart.com") }).capture === false,
+  );
+  check("mail to yourself → no card", v({ toRecipients: parseRecipients(MB) }).capture === false);
+  check(
+    "no-reply robot → no card",
+    v({ toRecipients: parseRecipients("no-reply@stripe.com") }).capture === false,
+  );
+  check(
+    "notifications@ robot → no card",
+    v({ toRecipients: parseRecipients("notifications@github.com") }).capture === false,
+  );
+  check(
+    "group mail (4 people) → no card",
+    v({ toRecipients: parseRecipients("a@x.co, b@y.co, c@z.co, d@w.co") }).capture === false,
+  );
+  check(
+    "two prospects on one thread → both captured",
+    (() => {
+      const r = v({ toRecipients: parseRecipients("a@x.co, b@y.co") });
+      return r.capture && r.recipients.length === 2;
+    })(),
+  );
+  check(
+    "colleague mixed in with a prospect → only the prospect",
+    (() => {
+      const r = v({ toRecipients: parseRecipients("bob@cloutkart.com, lucas@nordicstudio.co") });
+      return r.capture && r.recipients.length === 1 && r.recipients[0].email === "lucas@nordicstudio.co";
+    })(),
+  );
+  check("no recipients → no card", v({ toRecipients: [] }).capture === false);
+
   console.log("outbound MIME header safety:");
   const injected = buildMimeMessage({
     from: "alice@cloutkart.com",
@@ -153,6 +224,95 @@ async function main() {
       .split("\r\n ")
       .every((w) => w.length <= 75),
   );
+
+  console.log("sent-capture against the DB (applyOutboundSend):");
+  const uniq = Date.now();
+  const stranger = `newlead${uniq}@freshprospect.test`;
+  const out1 = await applyOutboundSend(ALICE_ID, {
+    recipient: { name: "Fresh Prospect", email: stranger },
+    threadId: `t-out-${uniq}`,
+    messageId: `m-out-${uniq}`,
+    snippet: "Quick note about your Q3 launch",
+    subject: "Your Q3 launch",
+    mayCreate: true,
+  });
+  check("emailing someone new creates a card", out1.matched && out1.created === true);
+  const outBoard = await getBoard(ALICE, ALICE_ID);
+  const fresh = outBoard.find((c) => c.id === out1.contactId);
+  check("…the new card lands in 'contacted' (Reached out)", fresh?.stage === "contacted");
+  check("…with their name, address and thread cached", fresh?.name === "Fresh Prospect" && fresh?.email === stranger && !!fresh?.gmail_thread_id);
+
+  // The same Gmail message arriving again (a redelivery, or slid's own send
+  // coming back through the webhook) must not journal or create twice.
+  const out2 = await applyOutboundSend(ALICE_ID, {
+    recipient: { name: "Fresh Prospect", email: stranger },
+    threadId: `t-out-${uniq}`,
+    messageId: `m-out-${uniq}`,
+    snippet: "Quick note about your Q3 launch",
+    mayCreate: true,
+  });
+  check("the same message id is deduped", out2.duplicate === true && out2.contactId === out1.contactId);
+  check(
+    "…and no second card appeared",
+    (await getBoard(ALICE, ALICE_ID)).filter((c) => c.email === stranger).length === 1,
+  );
+
+  // A send to someone who already has a card is journaled onto it and advances a
+  // queued card — never creates a duplicate. Uses a card this run owns, so the
+  // assertion doesn't depend on a seeded card whose stage drifts between runs.
+  const existingEmail = `existing${uniq}@knownprospect.test`;
+  const own = await addContact(ALICE, {
+    name: "Known Prospect",
+    channel: "email",
+    email: existingEmail,
+    company: null,
+    role_title: null,
+    hook: null,
+  });
+  check("fixture card starts queued", own.stage === "queued");
+  const out3 = await applyOutboundSend(ALICE_ID, {
+    recipient: { name: "Known Prospect", email: existingEmail },
+    threadId: null,
+    messageId: `m-out-existing-${uniq}`,
+    snippet: "Following up on the portfolio",
+    mayCreate: true,
+  });
+  check("a send to an existing contact matches that card", out3.contactId === own.id && !out3.created);
+  const ownAfter = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === own.id);
+  check("…and advances it out of queued", ownAfter?.stage === "contacted");
+
+  // But a live conversation is never dragged backwards: emailing someone who
+  // already replied keeps them in Replied rather than resetting to Reached out.
+  const liveEmail = `live${uniq}@knownprospect.test`;
+  const live = await addContact(ALICE, {
+    name: "Live Thread",
+    channel: "email",
+    email: liveEmail,
+    company: null,
+    role_title: null,
+    hook: null,
+  });
+  await logReply(ALICE, live.id, "They answered first");
+  await applyOutboundSend(ALICE_ID, {
+    recipient: { name: "Live Thread", email: liveEmail },
+    threadId: null,
+    messageId: `m-out-live-${uniq}`,
+    snippet: "my answer",
+    mayCreate: true,
+  });
+  const liveAfter = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === live.id);
+  check("a send does NOT drag a replied card back to contacted", liveAfter?.stage === "replied");
+
+  // mayCreate=false is the "reply / group / internal" path: journal if the card
+  // exists, otherwise do nothing at all.
+  const out4 = await applyOutboundSend(ALICE_ID, {
+    recipient: { name: null, email: `nobody${uniq}@elsewhere.test` },
+    threadId: null,
+    messageId: `m-out-skip-${uniq}`,
+    snippet: "internal chatter",
+    mayCreate: false,
+  });
+  check("a non-capturable send to an unknown address creates nothing", out4.matched === false);
 
   console.log("email-account (tokens encrypted at rest):");
   await saveEmailAccount(ALICE_IDN, {

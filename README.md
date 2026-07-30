@@ -109,6 +109,24 @@ list handed over separately):
    replies** on their board to register the watch. Renew the watch daily (it
    expires ≤7 days) — a cron hitting `POST /api/gmail` per user.
 
+### Sent capture
+
+The watch covers `SENT` as well as `INBOX`, so outreach you write **in Gmail**,
+never touching slid, still reaches the board: the send is journaled onto the
+matching card, and if there is no card the prospect gets one already in
+**Reached out**.
+
+Your Sent folder is not a prospect list, so a card is only *created* when the
+message is **a new thread**, to **at most 3 people**, **outside your own domain**,
+and not addressed to a robot (`no-reply@`, `notifications@`, …). Anything else —
+a reply, a group mail, a note to a colleague — is journaled if a card already
+exists and otherwise ignored. Existing cards advance out of *Queued*, but a
+conversation already in *Replied* or later is never dragged backwards.
+
+Re-registering the watch is what picks this up: existing users must click
+**enable gmail replies** again (or wait for the daily `/api/gmail/renew` cron),
+since a watch registered before this change still only reports `INBOX`.
+
 ## AI setup (Phase 4)
 
 1. Set `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default
