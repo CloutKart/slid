@@ -23,8 +23,10 @@ export default async function SignInPage() {
           background: "var(--panel)",
         }}
       >
+        {/* Both companies share this instance, so the sign-in page names both —
+            a onepatch person shouldn't land on a page branded for someone else. */}
         <p className="eyebrow" style={{ marginBottom: 8 }}>
-          cloutkart outreach
+          onepatch &amp; cloutkart outreach
         </p>
         <h1 style={{ fontSize: 28, margin: "0 0 4px", letterSpacing: "-0.02em" }}>slid</h1>
         <p style={{ color: "var(--fg-dim)", margin: "0 0 24px" }}>
