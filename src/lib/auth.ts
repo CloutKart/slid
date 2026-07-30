@@ -42,9 +42,12 @@ export function isAllowed(email?: string | null): boolean {
   return allowedEmails.includes(e);
 }
 
-// Auth.js debug logging prints OAuth metadata (and its `cause` chains can carry
-// token-adjacent detail) — useful locally, not something to stream into a
-// production log. Errors and warnings are always kept.
+// Auth.js `debug` logging prints OAuth metadata (tokens among it) — useful
+// locally, not something to stream into a production log. Errors and warnings
+// are always kept, INCLUDING their `cause`: Auth.js wraps the real failure there,
+// so without it a production sign-in error reads only "Configuration" and is
+// undiagnosable. The cause of a callback failure is a stack/DB message, not a
+// credential — it is the `debug` channel that carries those.
 const authDebug = process.env.NODE_ENV !== "production";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
@@ -55,7 +58,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     error(error: Error) {
       const e = error as Error & { cause?: unknown };
       console.error("[auth:error]", e.name, "-", e.message);
-      if (e.cause && authDebug) console.error("[auth:error:cause]", inspect(e.cause, { depth: 6 }));
+      if (e.cause) console.error("[auth:error:cause]", inspect(e.cause, { depth: 6 }));
     },
     warn(code: string) {
       console.warn("[auth:warn]", code);
@@ -90,7 +93,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         try {
           record = await getOrCreateUser(user.email, user.name ?? null);
         } catch (err) {
-          console.error("[jwt] getOrCreateUser failed:", err);
+          // Provisioning is the one step sign-in cannot proceed without — a user
+          // with no app_user row has no id to scope any query by. Rethrow, but
+          // log loudly first: Auth.js turns anything thrown here into a bare
+          // "Configuration" error page that says nothing about the real cause.
+          console.error(
+            `[jwt] getOrCreateUser failed for ${user.email}:`,
+            err instanceof Error ? `${err.name}: ${err.message}` : err,
+          );
           throw err;
         }
         token.userId = record.id;
