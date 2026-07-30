@@ -58,9 +58,12 @@ two transaction-local GUCs (`app.user_id`, `app.role`). RLS policies in
    runtime). Then:
    ```bash
    npm install
-   npm run db:apply      # schema + roles + seed, as the owner
+   npm run db:apply      # schema + roles + DEMO SEED, as the owner
    npm run db:rls-test   # proves the isolation model (brief §14 acceptance test)
    ```
+   `db:apply` loads `db/seed.sql` — demo people and pretend pipelines, which the
+   smoke suites depend on. Against a database real people use, run
+   **`npm run db:migrate`** instead: same schema and grants, no demo data.
 2. **Auth.** Create a Google OAuth client (internal/testing consent). Set
    `GOOGLE_CLIENT_ID/SECRET`, `NEXTAUTH_SECRET` (`openssl rand -base64 32`),
    `NEXTAUTH_URL`, and gating (`TEAM_DOMAIN` and/or `ALLOWED_EMAILS`,
@@ -73,7 +76,8 @@ two transaction-local GUCs (`app.user_id`, `app.role`). RLS policies in
 |---|---|
 | `npm run dev` / `build` / `start` | Next.js |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm run db:apply` | apply schema → roles → seed (owner) |
+| `npm run db:migrate` | apply schema → roles (owner). **Use this on a real database** |
+| `npm run db:apply` | the above **plus the dev seed** (demo users + fake boards) |
 | `npm run db:rls-test` | assert RLS isolation as the app role |
 | `npx tsx scripts/smoke-queries.ts` | exercise `lib/queries.ts` against seeded data |
 | `npx tsx scripts/smoke-gmail.ts` | crypto + Gmail helpers + reply→Replied (needs `TOKEN_ENCRYPTION_KEY`) |

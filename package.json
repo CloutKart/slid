@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "db:apply": "tsx scripts/apply-schema.ts",
+    "db:migrate": "tsx scripts/apply-schema.ts",
+    "db:apply": "tsx scripts/apply-schema.ts --seed",
     "db:rls-test": "tsx scripts/rls-test.ts"
   },
   "dependencies": {
