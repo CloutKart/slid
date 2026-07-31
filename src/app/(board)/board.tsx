@@ -310,10 +310,18 @@ export default function Board({
     if (!canWrite) return;
     const snapshot = contacts;
     setContacts((cs) => cs.filter((c) => c.id !== id));
+    if (openId === id) {
+      setOpenId(null);
+      setOpenRect(null);
+    }
+    if (editContact?.id === id) {
+      setEditContact(null);
+    }
     try {
       const res = await fetch(`/api/contacts?id=${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("delete failed");
       toast("card deleted", "info");
+      router.refresh();
     } catch {
       setContacts(snapshot);
       toast("couldn't delete — change reverted", "error");
