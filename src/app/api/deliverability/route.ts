@@ -3,7 +3,15 @@ import { z } from "zod";
 import { requireSession, AuthError } from "@/lib/session";
 import { bounceStats, getEmailAccount, getWarmupState, sentLast24h, setWarmupState } from "@/lib/email-account";
 import { checkDomainAuth } from "@/lib/dns-auth";
-import { bounceLevel, dailyCapFor, volumeStatus, warmupDay, warmupLabel, DEFAULT_PLATEAU } from "@/lib/deliverability";
+import {
+  bounceLevel,
+  dailyCapFor,
+  reputationScore,
+  volumeStatus,
+  warmupDay,
+  warmupLabel,
+  DEFAULT_PLATEAU,
+} from "@/lib/deliverability";
 import type { Identity } from "@/lib/db";
 
 // GET  /api/deliverability — everything that bears on the sending domain's
@@ -90,6 +98,13 @@ export async function GET(req: Request): Promise<NextResponse> {
       },
       volume: volumeStatus(sent, cap),
       bounces: { ...bounces, ...bounceLevel(bounces.bounced, bounces.sent) },
+      reputation: reputationScore({
+        auth,
+        volume: volumeStatus(sent, cap),
+        bounces,
+        replied: bounces.replied,
+        captureStatus: captureStatus(account.watchExpiration),
+      }),
     });
   } catch (err) {
     return fail(err);

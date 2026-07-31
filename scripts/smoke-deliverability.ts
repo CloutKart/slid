@@ -14,13 +14,15 @@ import {
   DEFAULT_PLATEAU,
   bounceLevel,
   dailyCapFor,
+  reputationScore,
   volumeStatus,
   warmupDay,
   warmupLabel,
 } from "@/lib/deliverability";
 import { checkSpamRisk } from "@/lib/guardrail";
+import { companyFromEmail } from "@/lib/contact-enrich";
 import { isBounceMessage, parseDeliveryStatus, type ParsedMessage } from "@/lib/gmail";
-import { applyBounce, bounceStats, sentLast24h } from "@/lib/email-account";
+import { applyBounce, applyOutboundSend, bounceStats, sentLast24h } from "@/lib/email-account";
 import { addContact, getBoard } from "@/lib/queries";
 import type { AppSession } from "@/lib/session";
 import type { Identity } from "@/lib/db";
@@ -180,6 +182,114 @@ async function main() {
     !checkSpamRisk({ body: "deck attached", attachmentCount: 1, isFirstTouch: false }).reasons.some((r) => r.includes("attachment")),
   );
 
+  console.log("company from email domain:");
+  check("hyphenated domain becomes a name", companyFromEmail("sam@nordic-studio.co") === "Nordic Studio");
+  check("single label is capitalised", companyFromEmail("sam@acme.com") === "Acme");
+  check("compound suffix is stripped", companyFromEmail("sam@acme.co.uk") === "Acme");
+  check("acronym-ish words upper-case", companyFromEmail("sam@bright.ai") === "Bright");
+  // A guessed company is written to the card as fact, so a wrong guess is worse
+  // than an empty field — free providers must yield nothing at all.
+  check("gmail → null", companyFromEmail("sam@gmail.com") === null);
+  check("outlook → null", companyFromEmail("sam@outlook.com") === null);
+  check("proton → null", companyFromEmail("sam@proton.me") === null);
+  check("yahoo.co.uk → null", companyFromEmail("sam@yahoo.co.uk") === null);
+  check("no domain → null", companyFromEmail("not-an-email") === null);
+  check("empty → null", companyFromEmail("") === null && companyFromEmail(null) === null);
+  check("bare hostname → null", companyFromEmail("sam@localhost") === null);
+  check("IP literal → null", companyFromEmail("sam@192.168.0.1") === null);
+
+  console.log("reputation meter:");
+  const perfectAuth = {
+    spf: { status: "pass" as const },
+    dkim: { status: "pass" as const },
+    dmarc: { status: "pass" as const },
+  };
+  const okVolume = { level: "ok" as const, sent: 10, cap: 50 };
+
+  const strong = reputationScore({
+    auth: perfectAuth,
+    volume: okVolume,
+    bounces: { bounced: 0, sent: 100 },
+    replied: 15,
+    captureStatus: "active",
+  });
+  check("all-green scores strong", strong.band === "strong" && strong.score === 100);
+  check("full confidence when the watch is active", strong.confidence === "full");
+  check("no deductions reads as no problems", strong.headline === "no problems detected");
+
+  const noSpf = reputationScore({
+    auth: { ...perfectAuth, spf: { status: "fail", problem: "no SPF record" } },
+    volume: okVolume,
+    bounces: { bounced: 0, sent: 100 },
+    replied: 15,
+    captureStatus: "active",
+  });
+  check("an SPF failure drops the score materially", noSpf.score < strong.score - 10);
+  check("…and becomes the headline", noSpf.headline.includes("SPF"));
+
+  const pNone = reputationScore({
+    auth: { ...perfectAuth, dmarc: { status: "warn", problem: "policy is p=none" } },
+    volume: okVolume,
+    bounces: { bounced: 0, sent: 100 },
+    replied: 15,
+    captureStatus: "active",
+  });
+  check("p=none costs exactly half the DMARC weight", pNone.score === 95);
+
+  // The two honesty properties. These matter more than the arithmetic: a meter
+  // that invents a reassuring number from missing data is worse than no meter.
+  const fresh = reputationScore({
+    auth: perfectAuth,
+    volume: okVolume,
+    bounces: { bounced: 0, sent: 0 },
+    replied: 0,
+    captureStatus: "active",
+  });
+  const bounceComp = fresh.components.find((c) => c.key === "bounces");
+  const engageComp = fresh.components.find((c) => c.key === "engagement");
+  check("zero sends does NOT score a perfect bounce rate", bounceComp?.earned === null);
+  check("…nor a perfect engagement score", engageComp?.earned === null);
+  check("…and says why", bounceComp?.note === "nothing sent yet");
+  check("…with the total re-normalised over what IS measurable", fresh.score === 100);
+
+  const blind = reputationScore({
+    auth: perfectAuth,
+    volume: okVolume,
+    bounces: { bounced: 0, sent: 100 },
+    replied: 15,
+    captureStatus: "expired",
+  });
+  check("an expired watch reports partial confidence", blind.confidence === "partial");
+  const notEnabled = reputationScore({
+    auth: perfectAuth, volume: okVolume, bounces: { bounced: 0, sent: 100 }, replied: 15,
+    captureStatus: "not_enabled",
+  });
+  check("a watch that was never enabled is also partial", notEnabled.confidence === "partial");
+
+  const bad = reputationScore({
+    auth: {
+      spf: { status: "fail", problem: "no SPF" },
+      dkim: { status: "fail", problem: "no DKIM" },
+      dmarc: { status: "fail", problem: "no DMARC" },
+    },
+    volume: { level: "over", sent: 200, cap: 50 },
+    bounces: { bounced: 12, sent: 100 },
+    replied: 0,
+    captureStatus: "active",
+  });
+  check("everything wrong scores poor", bad.band === "poor" && bad.score === 0);
+  check("a 12% bounce rate zeroes that component", bad.components.find((c) => c.key === "bounces")?.earned === 0);
+
+  const noDns = reputationScore({
+    auth: null,
+    volume: okVolume,
+    bounces: { bounced: 0, sent: 100 },
+    replied: 15,
+    captureStatus: "active",
+  });
+  check("a DNS lookup failure excludes those components rather than failing them",
+    noDns.components.filter((c) => c.earned === null).length === 3 && noDns.score === 100);
+
   console.log("bounce report parsing:");
   const hardDsn = [
     "Reporting-MTA: dns; googlemail.com",
@@ -235,6 +345,71 @@ async function main() {
     });
     const after = await sentLast24h(ALICE_IDN);
     check("counts only gmail sends inside the window", after - before === 2);
+
+    console.log("DB: enrichment fills BLANKS ONLY:");
+    const { fillContactBlanks } = await import("@/lib/ai-store");
+
+    // A card that arrived knowing only an address — exactly what the SENT
+    // capture creates — should take everything the signature offers.
+    const blank = await addContact(ALICE, {
+      name: "Blank Card", channel: "email", email: `blank${uniq}@nordic-studio.co`,
+      company: null, role_title: null, hook: null,
+    });
+    const filledA = await fillContactBlanks(ALICE, blank.id, {
+      name: "Lucas Meyer", company: "Nordic Studio", role_title: "Head of Growth",
+    });
+    const afterBlank = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === blank.id);
+    check("empty company is filled", afterBlank?.company === "Nordic Studio");
+    check("empty role is filled", afterBlank?.role_title === "Head of Growth");
+    check("filled fields are reported", filledA.includes("company") && filledA.includes("role_title"));
+    // name was already set at creation, so it must NOT be replaced.
+    check("an existing name is never replaced", afterBlank?.name === "Blank Card");
+
+    // THE assertion this whole design exists for: a value someone typed must
+    // survive a model proposing something different.
+    const typed = await addContact(ALICE, {
+      name: "Typed Card", channel: "email", email: `typed${uniq}@x.test`,
+      company: "Acme Corp", role_title: "CEO", hook: null,
+    });
+    const filledB = await fillContactBlanks(ALICE, typed.id, {
+      company: "Something The Model Guessed", role_title: "Intern",
+    });
+    const afterTyped = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === typed.id);
+    check("a hand-entered company is NOT overwritten", afterTyped?.company === "Acme Corp");
+    check("a hand-entered role is NOT overwritten", afterTyped?.role_title === "CEO");
+    check("nothing is reported as filled", filledB.length === 0);
+
+    // Partial data is normal: a signature with only a company shouldn't blank
+    // the other columns.
+    const partial = await addContact(ALICE, {
+      name: "Partial Card", channel: "email", email: `partial${uniq}@x.test`,
+      company: null, role_title: "Founder", hook: null,
+    });
+    await fillContactBlanks(ALICE, partial.id, { company: "Kite" });
+    const afterPartial = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === partial.id);
+    check("the blank field fills…", afterPartial?.company === "Kite");
+    check("…and the set one is untouched", afterPartial?.role_title === "Founder");
+    check("an empty extraction is a no-op", (await fillContactBlanks(ALICE, partial.id, {})).length === 0);
+
+    console.log("DB: a captured send fills company from the domain:");
+    const corp = await applyOutboundSend(ALICE_ID, {
+      recipient: { name: null, email: `founder${uniq}@nordic-studio.co` },
+      threadId: `t-corp-${uniq}`, messageId: `m-corp-${uniq}`,
+      snippet: "hello", subject: "intro", mayCreate: true,
+    });
+    const corpCard = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === corp.contactId);
+    check("company inferred from a company domain", corpCard?.company === "Nordic Studio");
+    // The local part carries a uniqueness suffix, so this asserts the shape of
+    // the derivation (capitalised from the address) rather than an exact string.
+    check("…and the name derived from the local part", corpCard?.name?.startsWith("Founder") === true);
+
+    const free = await applyOutboundSend(ALICE_ID, {
+      recipient: { name: null, email: `someone${uniq}@gmail.com` },
+      threadId: `t-free-${uniq}`, messageId: `m-free-${uniq}`,
+      snippet: "hello", subject: "intro", mayCreate: true,
+    });
+    const freeCard = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === free.contactId);
+    check("a free provider leaves company empty rather than guessing 'Gmail'", !freeCard?.company);
 
     console.log("DB: bounce application:");
     const beforeBounces = await bounceStats(ALICE_IDN);

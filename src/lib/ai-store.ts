@@ -113,6 +113,54 @@ export async function ownsContact(session: AppSession, contactId: string): Promi
   });
 }
 
+/**
+ * Fill EMPTY contact fields from details read out of a reply's signature.
+ *
+ * Blanks only, and that is the whole point: `COALESCE(NULLIF(col,''), $n)`
+ * keeps any existing value, so something a human typed — or a company already
+ * inferred from the domain — can never be overwritten by a model's reading of
+ * a signature. The worst case is that a field stays as it was.
+ *
+ * Returns the fields it actually wrote, so callers can log what changed.
+ */
+export async function fillContactBlanks(
+  session: AppSession,
+  contactId: string,
+  fields: { name?: string; company?: string; role_title?: string },
+): Promise<string[]> {
+  const name = fields.name?.trim() || null;
+  const company = fields.company?.trim() || null;
+  const roleTitle = fields.role_title?.trim() || null;
+  if (!name && !company && !roleTitle) return [];
+
+  return withUser(identity(session), async (client) => {
+    // `before` captures the pre-update values: RETURNING sees the row AFTER the
+    // update, so asking there which columns had been blank always answers "none".
+    const res = await client.query<{ filled: string[] }>(
+      `WITH before AS (
+         SELECT id,
+                NULLIF(name, '')       AS name,
+                NULLIF(company, '')    AS company,
+                NULLIF(role_title, '') AS role_title
+         FROM contact WHERE id = $1
+       )
+       UPDATE contact c SET
+         name       = COALESCE(before.name, $2, c.name),
+         company    = COALESCE(before.company, $3),
+         role_title = COALESCE(before.role_title, $4)
+       FROM before
+       WHERE c.id = before.id
+       RETURNING ARRAY_REMOVE(ARRAY[
+         CASE WHEN $2::text IS NOT NULL AND before.name       IS NULL THEN 'name'       END,
+         CASE WHEN $3::text IS NOT NULL AND before.company    IS NULL THEN 'company'    END,
+         CASE WHEN $4::text IS NOT NULL AND before.role_title IS NULL THEN 'role_title' END
+       ], NULL) AS filled`,
+      [contactId, name, company, roleTitle],
+    );
+    return res.rows[0]?.filled ?? [];
+  });
+}
+
 /** Replace the card's stage-aware digest (RLS own-only). */
 export async function setDigest(session: AppSession, contactId: string, digest: string): Promise<void> {
   await withUser(identity(session), async (client) => {

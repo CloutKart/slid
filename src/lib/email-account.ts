@@ -1,6 +1,7 @@
 import { pool, withUser, type Identity } from "@/lib/db";
 import { decryptToken, encryptToken } from "@/lib/crypto";
 import { recipientDisplayName, refreshAccessToken, watchMailbox } from "@/lib/gmail";
+import { companyFromEmail } from "@/lib/contact-enrich";
 
 // Email-account + inbound-reply data layer. Deliberately takes a plain Identity
 // (not AppSession) so lib/auth.ts can call saveEmailAccount() without importing
@@ -119,19 +120,27 @@ export async function sentLast24h(id: Identity): Promise<number> {
  *  same 30-day window so the ratio is meaningful. Do not derive this from
  *  contact.email_status: that is a current list-hygiene state, so it loses
  *  repeat hard-bounce events for the same address. */
-export async function bounceStats(id: Identity): Promise<{ bounced: number; sent: number }> {
+export async function bounceStats(
+  id: Identity,
+): Promise<{ bounced: number; sent: number; replied: number }> {
   return withUser(id, async (client) => {
-    const res = await client.query<{ bounced: number; sent: number }>(
+    // Replies ride along in the same query rather than a second round-trip:
+    // engagement is a genuine positive reputation signal (mailbox providers
+    // read replies as "people want this mail"), so the meter needs it.
+    const res = await client.query<{ bounced: number; sent: number; replied: number }>(
       `SELECT
          (SELECT count(*)::int FROM journal_event
            WHERE owner_id = $1 AND bounce_kind = 'hard'
              AND occurred_at >= now() - interval '30 days') AS bounced,
          (SELECT count(*)::int FROM journal_event
            WHERE owner_id = $1 AND kind = 'sent' AND via = 'gmail'
-             AND occurred_at >= now() - interval '30 days') AS sent`,
+             AND occurred_at >= now() - interval '30 days') AS sent,
+         (SELECT count(*)::int FROM journal_event
+           WHERE owner_id = $1 AND kind = 'reply'
+             AND occurred_at >= now() - interval '30 days') AS replied`,
       [id.userId],
     );
-    return res.rows[0] ?? { bounced: 0, sent: 0 };
+    return res.rows[0] ?? { bounced: 0, sent: 0, replied: 0 };
   });
 }
 
@@ -301,13 +310,17 @@ export async function applyOutboundSend(
     let created = false;
     if (!contactId) {
       if (!s.mayCreate) return { matched: false };
-      // A nameless header still reads like a person rather than an address.
+      // A nameless header still reads like a person rather than an address, and
+      // a company guessed from the domain beats an empty column — both are
+      // replaced the moment the prospect replies with a real signature
+      // (fillContactBlanks), and neither ever overwrites something typed.
       const name = recipientDisplayName(s.recipient);
+      const company = companyFromEmail(s.recipient.email);
       const ins = await client.query<{ id: string }>(
-        `INSERT INTO contact (owner_id, name, channel, stage, email, gmail_thread_id, digest, last_activity_at)
-         VALUES ($1, $2, 'email', 'contacted', $3, $4, $5, now())
+        `INSERT INTO contact (owner_id, name, company, channel, stage, email, gmail_thread_id, digest, last_activity_at)
+         VALUES ($1, $2, $3, 'email', 'contacted', $4, $5, $6, now())
          RETURNING id`,
-        [ownerId, name, s.recipient.email.toLowerCase(), s.threadId, s.subject?.trim() || null],
+        [ownerId, name, company, s.recipient.email.toLowerCase(), s.threadId, s.subject?.trim() || null],
       );
       contactId = ins.rows[0].id;
       created = true;

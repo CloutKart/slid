@@ -1928,7 +1928,9 @@ function EditModal({
     <div className={styles.modal} onClick={onClose}>
       <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
         <p className="eyebrow" style={{ marginBottom: 14 }}>
-          // edit details
+          {/* Braced so this reads as the terminal-style label it is, matching
+              "// new outreach" — bare `//` in JSX children is a lint error. */}
+          {"// edit details"}
         </p>
         <div className={styles.field}>
           <label className={styles.label}>Name</label>

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { Analytics, Stage } from "@/lib/types";
 import { STAGES } from "@/lib/types";
+import { BAND_LABEL, type Reputation, type ReputationBand } from "@/lib/deliverability";
 
 import styles from "./board.module.css";
 
@@ -36,8 +37,60 @@ type Deliverability = {
   capture?: CaptureHealth;
   warmup?: { label: string; cap: number; plateau?: number; startedAt: string | null; day: number | null };
   volume?: { level: "ok" | "near" | "over"; sent: number; cap: number; label: string };
-  bounces?: { bounced: number; sent: number; rate: number; level: "ok" | "near" | "over" };
+  bounces?: { bounced: number; sent: number; replied?: number; rate: number; level: "ok" | "near" | "over" };
+  reputation?: Reputation;
 };
+
+const BAND_COLOR: Record<ReputationBand, string> = {
+  strong: "var(--stage-won)",
+  fair: "var(--stage-contacted)",
+  at_risk: "var(--stage-contacted)",
+  poor: "var(--accent)",
+};
+
+/**
+ * One number for the domain's health, above the signals it's derived from.
+ *
+ * Shows the breakdown rather than just a score: a bare number nobody can
+ * interrogate gets ignored the first time it disagrees with intuition. A
+ * component with no data yet reads "—", never a passing mark.
+ */
+function ReputationMeter({ rep }: { rep: Reputation }) {
+  const color = BAND_COLOR[rep.band];
+  return (
+    <div className={styles.repMeter}>
+      <div className={styles.repScore} style={{ color }}>
+        {rep.score}
+        <span className={styles.repScoreOutOf}>/100</span>
+      </div>
+      <div className={styles.repBody}>
+        <div className={styles.repBandRow}>
+          <span className={styles.repBand} style={{ color }}>
+            {BAND_LABEL[rep.band]}
+          </span>
+          <span className={styles.repHeadline}>{rep.headline}</span>
+        </div>
+        <div className={styles.repBar}>
+          <div className={styles.repBarFill} style={{ width: `${rep.score}%`, background: color }} />
+        </div>
+        <div className={styles.repBreakdown}>
+          {rep.components.map((c) => (
+            <span key={c.key} title={c.note || `${c.label}: full marks`}>
+              {c.label} {c.earned === null ? "—" : `${c.earned}/${c.max}`}
+            </span>
+          ))}
+        </div>
+        {/* Volume and bounces are only as good as the Gmail watch feeding them.
+            Say so rather than presenting a confident number built on stale data. */}
+        {rep.confidence === "partial" && (
+          <span className={styles.repPartial}>
+            partial — the Gmail watch isn&apos;t active, so volume and bounce figures may be incomplete
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
 
 const STATUS_COLOR: Record<string, string> = {
   pass: "var(--stage-won)",
@@ -224,6 +277,8 @@ export default function AnalyticsView({ owner }: { owner: string }) {
               {refreshing ? "refreshing…" : "refresh"}
             </button>
           </div>
+
+          {d.reputation && <ReputationMeter rep={d.reputation} />}
 
           <div className={styles.kpiGrid} style={{ marginBottom: 10 }}>
             <Kpi

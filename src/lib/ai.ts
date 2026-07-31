@@ -490,13 +490,18 @@ export function buildAnalyzePrompt(ctx: LeadContext): Msg[] {
         "3. priority — triage by the effort a response needs: needs_reply = a substantive human response; quick_ack = a short acknowledgement; ignore = auto-reply/out-of-office.\n" +
         "4. tasks + scheduling — concrete commitments from their latest reply: action items the user owes, and a scheduling intent if the lead proposed/agreed to meet. Resolve relative dates against 'Today'. Use the exact local wall-clock time the lead stated — do NOT convert time zones (e.g. '10 PM' → '...T22:00'). If a time is proposed but ambiguous, set ambiguous=true and datetime=null.\n" +
         `5. digest — a one-line card digest for a '${ctx.stage}' lead conveying: ${DIGEST_SCHEME[ctx.stage]}. One line, max ~14 words.\n` +
+        "6. contact — who they are, read ONLY from an email signature or an explicit self-description in their reply " +
+        "(\"I'm the Head of Growth at Nordic Studio\"). Omit any field the reply does not actually state — never infer a " +
+        "job title from how they write, and never guess a company from their email address. An omitted field is correct; " +
+        "a plausible invention is not, because it gets written to the card as fact.\n" +
         'Reply as JSON: {"intent": one of ["interested","question","objection","not_now","auto_reply"], ' +
         `"suggested_stage": one of [${STAGES.map((s) => `"${s}"`).join(",")}] or null, ` +
         '"confidence": a number 0-1 for how sure you are of the classification, ' +
         '"priority": one of ["needs_reply","quick_ack","ignore"], ' +
         '"tasks": [string], ' +
         '"scheduling": {"title": string, "phrase": string, "datetime": ISO-8601 string or null, "ambiguous": boolean} or null, ' +
-        '"digest": string}. ' +
+        '"digest": string, ' +
+        '"contact": {"name": string, "company": string, "role_title": string} with any field omitted when unknown, or null}. ' +
         GROUNDING,
     },
     {
@@ -604,7 +609,22 @@ const analyzeSchema = z.object({
   tasks: z.array(z.string()).catch([]),
   scheduling: schedulingSchema.optional().catch(undefined),
   digest: z.string().optional().catch(undefined),
+  // Read from the reply's signature. Persisted into BLANK card fields only
+  // (see fillContactBlanks) — never over anything a human typed.
+  contact: z
+    .object({
+      name: z.string().optional(),
+      company: z.string().optional(),
+      role_title: z.string().optional(),
+    })
+    .nullable()
+    .optional()
+    .catch(undefined),
 });
+
+/** Contact details read out of a reply's signature. Every field optional:
+ *  an omission means "the reply didn't say", which is a valid answer. */
+export type ExtractedContact = { name?: string; company?: string; role_title?: string };
 
 export type Analysis = {
   intent: Intent | null;
@@ -614,6 +634,7 @@ export type Analysis = {
   tasks: string[];
   scheduling: SchedulingProposal;
   digest: string | null;
+  contact: ExtractedContact | null;
 };
 
 export function parseAnalyze(content: string): Analysis | null {
@@ -630,7 +651,25 @@ export function parseAnalyze(content: string): Analysis | null {
       ? { title: s.title, phrase: s.phrase, datetime: s.datetime ?? null, ambiguous: s.ambiguous ?? !s.datetime }
       : null,
     digest: p.data.digest?.trim() || null,
+    contact: cleanExtractedContact(p.data.contact),
   };
+}
+
+/** Drop blank/whitespace fields and cap length, so a model returning `""` or a
+ *  paragraph can't write junk into a card. Returns null when nothing usable
+ *  survives — the common and correct case for a reply with no signature. */
+function cleanExtractedContact(raw: ExtractedContact | null | undefined): ExtractedContact | null {
+  if (!raw) return null;
+  const take = (v: string | undefined, max: number) => {
+    const t = v?.trim();
+    return t && t.length <= max ? t : undefined;
+  };
+  const out: ExtractedContact = {
+    name: take(raw.name, 120),
+    company: take(raw.company, 120),
+    role_title: take(raw.role_title, 120),
+  };
+  return out.name || out.company || out.role_title ? out : null;
 }
 
 const notesSchema = z.object({

@@ -1152,6 +1152,40 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   gap: 12px;
   margin-bottom: 8px;
 }
+
+/* Domain reputation meter — one number for "is this domain healthy", sitting
+   above the individual signals it's derived from. */
+.repMeter {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 12px;
+}
+.repScore {
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.repScoreOutOf { font-size: 13px; color: var(--fg-faint); font-weight: 400; }
+.repBody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.repBandRow { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.repBand { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
+.repHeadline { font-size: 11px; color: var(--fg-dim); }
+.repBar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.repBarFill { height: 100%; border-radius: 3px; transition: width 240ms ease; }
+.repBreakdown { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10px; color: var(--fg-faint); }
+.repPartial { color: var(--stage-contacted); font-size: 10px; }
 .deliverabilityHeader > p { margin: 0; }
 .deliverabilityRefresh { padding: 4px 8px; font-size: 11px; }
 .warmupForm {

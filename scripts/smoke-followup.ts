@@ -48,6 +48,19 @@ function check(label: string, ok: boolean) {
 const NOW = Date.now();
 const iso = (msFromNow: number) => new Date(NOW + msFromNow).toISOString();
 
+/**
+ * A moment that is unambiguously still TODAY in the runner's local timezone.
+ *
+ * "NOW + 2 hours" is not: run the suite after ~22:00 and it lands tomorrow, so
+ * isMeetingToday correctly returns false and the assertion fails for reasons
+ * that have nothing to do with bucketing. Clamped to just inside the local day.
+ */
+function laterToday(now: number): Date {
+  const endOfDay = new Date(now);
+  endOfDay.setHours(23, 59, 0, 0);
+  return new Date(Math.min(now + 2 * 3_600_000, endOfDay.getTime()));
+}
+
 function contact(over: Partial<Contact>): Contact {
   return {
     id: "x",
@@ -80,7 +93,7 @@ async function main() {
   check("snoozed to future is snoozed", isSnoozed(contact({ snooze_until: iso(3 * 86_400_000) }), NOW));
   check("snoozed to future is not due", !isDueForFollowup(contact({ snooze_until: iso(3 * 86_400_000) }), NOW));
   check("past snooze is awake", !isSnoozed(contact({ snooze_until: iso(-86_400_000) }), NOW));
-  check("meeting later today detected", isMeetingToday(contact({ next_meeting_at: iso(2 * 3_600_000) }), NOW));
+  check("meeting later today detected", isMeetingToday(contact({ next_meeting_at: laterToday(NOW).toISOString() }), NOW));
 
   console.log("follow-up draft gate:");
   // contacted cadence is 3 days.
@@ -137,8 +150,8 @@ async function main() {
 
   const bucket = bucketToday(
     [
-      contact({ id: "r", unread: true, next_meeting_at: iso(3_600_000) }), // reply wins over meeting
-      contact({ id: "m", next_meeting_at: iso(3_600_000) }),
+      contact({ id: "r", unread: true, next_meeting_at: laterToday(NOW).toISOString() }), // reply wins over meeting
+      contact({ id: "m", next_meeting_at: laterToday(NOW).toISOString() }),
       contact({ id: "d", stage: "contacted", last_activity_at: iso(-5 * 86_400_000) }),
       contact({ id: "s", snooze_until: iso(86_400_000), last_activity_at: iso(-9 * 86_400_000) }), // excluded
     ],
@@ -178,7 +191,7 @@ async function main() {
   console.log("schedule meeting:");
   const tomorrow = await scheduleMeeting(ALICE, SOFIA, new Date(NOW + 26 * 3_600_000));
   check("meeting tomorrow is not 'today'", !!tomorrow && !isMeetingToday(tomorrow, NOW));
-  const todayMtg = await scheduleMeeting(ALICE, SOFIA, new Date(NOW + 3 * 3_600_000));
+  const todayMtg = await scheduleMeeting(ALICE, SOFIA, laterToday(NOW));
   check("meeting later today IS 'today'", !!todayMtg && isMeetingToday(todayMtg, NOW));
 
   console.log("a reply wakes a snoozed card:");

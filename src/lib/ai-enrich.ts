@@ -1,5 +1,5 @@
 import { aiEnabled, analyzeReply } from "@/lib/ai";
-import { addTask, buildLeadContext, setDigest, upsertContactAI } from "@/lib/ai-store";
+import { addTask, buildLeadContext, fillContactBlanks, setDigest, upsertContactAI } from "@/lib/ai-store";
 import type { AppSession } from "@/lib/session";
 
 // One-shot enrichment for a contact after an inbound reply — classify, triage,
@@ -26,6 +26,10 @@ export async function enrichContact(session: AppSession, contactId: string): Pro
     });
     for (const t of a.tasks) await addTask(session, contactId, t, "ai");
     if (a.digest) await setDigest(session, contactId, a.digest);
+    // Who they are, read from their signature. Fills blank fields only — a card
+    // auto-created from a send knows nothing but the address, and this is what
+    // turns it into a person. Never overwrites anything already set.
+    if (a.contact) await fillContactBlanks(session, contactId, a.contact);
   } catch (err) {
     console.error("enrichContact persist failed:", err);
   }

@@ -102,7 +102,8 @@ const ANALYZE_JSON =
   '{"intent":"question","suggested_stage":"meeting","confidence":0.82,"priority":"needs_reply",' +
   '"tasks":["Send turnaround timeline for a 6-asset batch"],' +
   '"scheduling":{"title":"Call with Marcus","phrase":"Tuesday","datetime":"2026-07-14T15:00:00","ambiguous":false},' +
-  '"digest":"Interested — asked turnaround for a 6-asset batch"}';
+  '"digest":"Interested — asked turnaround for a 6-asset batch",' +
+  '"contact":{"name":"Marcus Cole","company":"Reels Co","role_title":"CMO"}}';
 
 const CLEAN_DRAFTS =
   '```json\n{"drafts":[{"tone":"warm","text":"Hi Marcus — for a 6-asset batch we turn around in ~5 business days.","confidence":0.9},{"tone":"concise","text":"~5 business days for 6 assets, Marcus."}]}\n```';
@@ -174,6 +175,11 @@ async function main() {
   check("analyze prompt keeps the wall-clock rule", az.includes("do NOT convert time zones"));
   check("analyze prompt keeps the per-stage digest scheme", az.includes("what they said · the ask"));
   check("analyze prompt asks for triage definitions", az.includes("auto-reply/out-of-office"));
+  check("analyze prompt asks for signature-derived contact fields", az.includes('"contact"'));
+  check(
+    "…and forbids inventing them, since they're written to the card as fact",
+    az.includes("never guess a company from their email address"),
+  );
 
   console.log("confidence + refine + NL search (pure):");
   check("parseClassify reads confidence", parseClassify('{"intent":"interested","confidence":0.9}')?.confidence === 0.9);
@@ -233,6 +239,11 @@ async function main() {
       "analyzeReply → intent + triage + task + meeting + digest in ONE call",
       totalCalls === 1 && az2?.intent === "question" && az2?.priority === "needs_reply" &&
         az2?.tasks.length === 1 && az2?.scheduling !== null && !!az2?.digest,
+    );
+    check(
+      "analyzeReply reads the signature into contact fields",
+      az2?.contact?.name === "Marcus Cole" && az2?.contact?.company === "Reels Co" &&
+        az2?.contact?.role_title === "CMO",
     );
     const drafts = await draftReplies(MARCUS);
     check("draftReplies parses fenced JSON (2 tones)", drafts.length === 2 && drafts[0].tone === "warm");
