@@ -31,6 +31,18 @@ export async function getContact(session: AppSession, contactId: string): Promis
   });
 }
 
+/** Delete a contact and all its cascade-dependents (journal, AI, tasks, attachments).
+ *  RLS enforces owner_id = current user, so members can't delete each other's cards. */
+export async function deleteContact(session: AppSession, contactId: string): Promise<boolean> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query(
+      `DELETE FROM contact WHERE id = $1`,
+      [contactId],
+    );
+    return (res.rowCount ?? 0) > 0;
+  });
+}
+
 /** Create a queued contact on the caller's own board (writes are own-only). */
 export async function addContact(session: AppSession, input: NewContact): Promise<Contact> {
   return withUser(identity(session), async (client) => {

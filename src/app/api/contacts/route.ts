@@ -4,6 +4,7 @@ import { requireSession, resolveViewOwner, AuthError } from "@/lib/session";
 import {
   addContact,
   addEvent,
+  deleteContact,
   getBoard,
   logReply,
   markRead,
@@ -134,6 +135,20 @@ export async function PATCH(req: Request): Promise<NextResponse> {
           : NextResponse.json({ error: "not_writable" }, { status: 404 });
       }
     }
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function DELETE(req: Request): Promise<NextResponse> {
+  try {
+    const session = await requireSession();
+    const id = new URL(req.url).searchParams.get("id");
+    if (!id) return NextResponse.json({ error: "missing id" }, { status: 400 });
+    const deleted = await deleteContact(session, id);
+    return deleted
+      ? NextResponse.json({ ok: true })
+      : NextResponse.json({ error: "not_found" }, { status: 404 });
   } catch (err) {
     return fail(err);
   }

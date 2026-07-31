@@ -202,6 +202,7 @@ export default function Board({
   const [healthFilter, setHealthFilter] = useState<Health | null>(null);
   const [choreoHideId, setChoreoHideId] = useState<string | null>(null);
   const [highlightStage, setHighlightStage] = useState<Stage | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const choreoSkipFlipRef = useRef<string | null>(null);
 
   const canWrite = viewOwner === session.userId;
@@ -303,6 +304,20 @@ export default function Board({
       { next_meeting_at: at ? at.toISOString() : null },
     );
   const setContactTags = (id: string, tags: string[]) => applyPatch(id, { action: "tags", tags }, { tags });
+
+  async function deleteCard(id: string) {
+    if (!canWrite) return;
+    const snapshot = contacts;
+    setContacts((cs) => cs.filter((c) => c.id !== id));
+    try {
+      const res = await fetch(`/api/contacts?id=${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("delete failed");
+      toast("card deleted", "info");
+    } catch {
+      setContacts(snapshot);
+      toast("couldn't delete — change reverted", "error");
+    }
+  }
 
   // `rect` (the clicked tile's bounds) lets the expanded card grow out of it.
   // Openers without a tile (bell, palette, today/tasks rows) pass none → a plain pop.
@@ -817,6 +832,11 @@ export default function Board({
                       setOverStage(null);
                     }}
                     onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
+                    onContextMenu={(e) => {
+                      if (!canWrite) return;
+                      e.preventDefault();
+                      setCtxMenu({ x: e.clientX, y: e.clientY, id: c.id });
+                    }}
                     className={[
                       styles.card,
                       canWrite ? styles.cardDrag : "",
@@ -972,6 +992,16 @@ export default function Board({
                 ]
               : []),
           ]}
+        />
+      )}
+
+      {ctxMenu && (
+        <CardContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          onEdit={() => { setCtxMenu(null); openCard(ctxMenu.id); }}
+          onDelete={() => { setCtxMenu(null); deleteCard(ctxMenu.id); }}
+          onClose={() => setCtxMenu(null)}
         />
       )}
 
@@ -1931,5 +1961,56 @@ function TodaySection({
         </div>
       ))}
     </section>
+  );
+}
+
+/* ---- Right-click context menu for board cards ---- */
+
+function CardContextMenu({
+  x,
+  y,
+  onEdit,
+  onDelete,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  onEdit: () => void;
+  onDelete: () => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (x + rect.width > window.innerWidth - 8) el.style.left = `${window.innerWidth - rect.width - 8}px`;
+    if (y + rect.height > window.innerHeight - 8) el.style.top = `${window.innerHeight - rect.height - 8}px`;
+  }, [x, y]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onScroll = () => onClose();
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [onClose]);
+
+  return (
+    <div ref={ref} className={styles.ctxMenu} style={{ left: x, top: y }} role="menu">
+      <button className={styles.ctxItem} role="menuitem" onClick={onEdit}>
+        ✎ Edit Card
+      </button>
+      <button className={`${styles.ctxItem} ${styles.ctxItemDanger}`} role="menuitem" onClick={onDelete}>
+        ✕ Delete Card
+      </button>
+    </div>
   );
 }
