@@ -28,13 +28,13 @@ export default async function SignInPage() {
         <p className="eyebrow" style={{ marginBottom: 8 }}>
           onepatch &amp; cloutkart outreach
         </p>
-        <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "4px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "2px", marginBottom: "4px" }}>
           <img
             src="/logo.png"
-            alt="slid logo"
-            style={{ width: 32, height: 32, borderRadius: "var(--radius)", objectFit: "cover" }}
+            alt="S"
+            style={{ height: 42, width: "auto", objectFit: "contain" }}
           />
-          <h1 style={{ fontSize: 28, margin: 0, letterSpacing: "-0.02em" }}>slid</h1>
+          <h1 style={{ fontSize: 40, margin: 0, letterSpacing: "-0.03em", fontWeight: 600, lineHeight: 1 }}>lid</h1>
         </div>
         <p style={{ color: "var(--fg-dim)", margin: "0 0 24px" }}>
           A kanban ledger for outreach. Cards slide when a reply lands.

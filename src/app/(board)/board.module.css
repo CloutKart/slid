@@ -18,24 +18,25 @@
 }
 .brand {
   display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.logo {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius);
-  object-fit: cover;
-}
-.brandText {
-  display: flex;
   flex-direction: column;
-  line-height: 1.1;
+  line-height: 1;
 }
-.wordmark {
-  font-size: 20px;
-  letter-spacing: -0.02em;
+.wordmarkWrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.logoLetter {
+  height: 34px;
+  width: auto;
+  object-fit: contain;
+}
+.wordmarkSuffix {
+  font-size: 32px;
+  letter-spacing: -0.03em;
   font-weight: 600;
+  color: var(--fg);
+  line-height: 1;
 }
 .spacer { flex: 1; }
 
