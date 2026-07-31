@@ -32,7 +32,7 @@ export default async function SignInPage() {
           <img
             src="/logo.png"
             alt="slid logo"
-            style={{ width: 32, height: 32, borderRadius: "var(--radius)", border: "1px solid var(--border)" }}
+            style={{ width: 32, height: 32, borderRadius: "var(--radius)", objectFit: "cover" }}
           />
           <h1 style={{ fontSize: 28, margin: 0, letterSpacing: "-0.02em" }}>slid</h1>
         </div>

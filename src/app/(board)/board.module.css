@@ -26,7 +26,6 @@
   height: 28px;
   border-radius: var(--radius);
   object-fit: cover;
-  border: 1px solid var(--border);
 }
 .brandText {
   display: flex;
