@@ -2,7 +2,7 @@ import { pool, withUser } from "@/lib/db";
 import { identity, type AppSession } from "@/lib/session";
 import type { Contact, EventKind, JournalEvent, NewContact, Stage, TeamMember } from "@/lib/types";
 
-const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, next_meeting_link, tags`;
+const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, next_meeting_link, tags, email_status`;
 
 /** Contacts for `ownerId`. RLS permits a founder to read any owner; a member
  *  passing another owner's id simply gets zero rows. */
@@ -128,19 +128,23 @@ export async function moveCard(
   });
 }
 
-/** Append a journal touch (log message/meeting/note) and bump activity. */
 /** Append a journal touch (log message/meeting/note) and bump activity.
  *
  *  `externalId` stamps the touch with the provider's own id — pass the Gmail
  *  message id when we sent the mail ourselves, so the SENT copy that comes back
  *  through the webhook conflicts on (owner_id, external_id) and is dropped
- *  instead of journaling the same email twice. */
+ *  instead of journaling the same email twice.
+ *
+ *  `via` records which system actually delivered it ('gmail' for a real email).
+ *  A LinkedIn message and a hand-logged note both write kind='sent' too, so
+ *  without this the daily email-volume count would be guesswork. */
 export async function addEvent(
   session: AppSession,
   contactId: string,
   kind: Extract<EventKind, "sent" | "meeting" | "note" | "call">,
   body: string,
   externalId?: string | null,
+  via?: string | null,
 ): Promise<JournalEvent | null> {
   return withUser(identity(session), async (client) => {
     // Enforce ownership via a writeable-scoped UPDATE first (RLS gate).
@@ -150,11 +154,11 @@ export async function addEvent(
     );
     if (owned.rowCount === 0) return null;
     const res = await client.query<JournalEvent>(
-      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id, via)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (owner_id, external_id) DO NOTHING
        RETURNING id, contact_id, owner_id, kind, body, occurred_at`,
-      [contactId, session.userId, kind, body, externalId ?? null],
+      [contactId, session.userId, kind, body, externalId ?? null, via ?? null],
     );
     return res.rows[0] ?? null;
   });

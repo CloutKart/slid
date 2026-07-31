@@ -25,6 +25,10 @@ export type Contact = {
   snooze_until: string | null;
   next_meeting_at: string | null;
   next_meeting_link: string | null; // one-click join (Google Meet), set by "add to calendar"
+  /** Deliverability: 'hard_bounce' means the address is dead and must not be
+   *  mailed again — repeatedly sending to dead addresses is what turns a bounce
+   *  problem into a domain-reputation problem. Set by the Gmail webhook. */
+  email_status?: "ok" | "soft_bounce" | "hard_bounce";
   tags: string[];
   // Joined from contact_ai for the board/Today (optional — absent on some queries).
   triage?: TriagePriority | null;

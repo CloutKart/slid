@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AI_TELLS, CLICHES, checkTemplated } from "@/lib/guardrail";
+import { AI_TELLS, CLICHES, SPAM_TRIGGERS, checkTemplated } from "@/lib/guardrail";
 import { STAGES, type Draft, type Intent, type LeadContext, type SchedulingProposal, type SearchFilter, type Stage, type TriagePriority } from "@/lib/types";
 
 // Groq inference over the OpenAI-compatible chat API. Hand-rolled with fetch to
@@ -225,7 +225,8 @@ const STYLE =
   "- Make exactly ONE ask. Not three options, not a menu.\n" +
   "- Don't summarise their message back to them. They know what they wrote.\n" +
   "- No bullet lists unless you are genuinely listing things. No headers. No bold for emphasis.\n" +
-  `- NEVER use these phrases: ${[...CLICHES, ...AI_TELLS].map((c) => `"${c}"`).join(", ")}.\n` +
+  `- NEVER use these phrases: ${[...CLICHES, ...AI_TELLS, ...SPAM_TRIGGERS].map((c) => `"${c}"`).join(", ")}.\n` +
+  "- Never SHOUT in capitals, never use more than one link, never use a link shortener, and never fake a 'Re:' subject. These get mail filtered as spam and damage the sending domain.\n" +
   "- Never open with 'I hope', 'I wanted to', 'I'm reaching out', or 'Just'.\n" +
   "It should be impossible to tell an AI wrote it.";
 

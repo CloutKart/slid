@@ -449,3 +449,39 @@ CREATE POLICY template_read ON template FOR SELECT
   USING (owner_id = app_current_user_id()
          OR app_current_role() = 'founder'
          OR app_can_read_peer(owner_id));
+
+-- ===========================================================================
+-- Phase 10 — deliverability. Additive, idempotent.
+--
+-- Protecting a sending domain needs three things recorded: how much is going
+-- out, how far into warmup the domain is, and which addresses are dead.
+-- Everything here is ADVISORY — no policy in the app blocks a send on it.
+-- ===========================================================================
+
+--   journal_event.via : which system actually delivered a `sent` touch.
+--     Needed because a LinkedIn message, a hand-logged note and a real email
+--     all write kind='sent', so counting emails was otherwise guesswork.
+--     'gmail' is set by the two Gmail write paths (the composer's own send, and
+--     the SENT-folder capture, which is how Instantly's volume gets counted).
+ALTER TABLE journal_event ADD COLUMN IF NOT EXISTS via text;
+
+--   Counting is always "the last 24 hours", never a calendar day: a rolling
+--   window closes the send-30-at-23:59-and-30-more-at-00:01 hole, and avoids
+--   the local-vs-UTC day-boundary trap entirely.
+CREATE INDEX IF NOT EXISTS journal_sent_via_idx
+  ON journal_event (owner_id, occurred_at) WHERE kind = 'sent' AND via = 'gmail';
+
+--   email_account.warmup_started_at : when this domain began warming, which
+--     fixes where it sits on the ramp. Null => no ramp, use the plateau.
+--   email_account.daily_send_plateau : per-mailbox override of the steady-state
+--     ceiling once warmup finishes.
+ALTER TABLE email_account ADD COLUMN IF NOT EXISTS warmup_started_at  timestamptz;
+ALTER TABLE email_account ADD COLUMN IF NOT EXISTS daily_send_plateau int;
+
+--   contact.email_status : list hygiene. A hard bounce (5.x.x) means the
+--     address is gone and must never be mailed again — repeatedly sending to
+--     dead addresses is the fastest way to lose a domain's reputation. A soft
+--     bounce (4.x.x, e.g. a full mailbox) is temporary and only recorded.
+ALTER TABLE contact ADD COLUMN IF NOT EXISTS email_status text NOT NULL DEFAULT 'ok'
+  CHECK (email_status IN ('ok', 'soft_bounce', 'hard_bounce'));
+ALTER TABLE contact ADD COLUMN IF NOT EXISTS bounced_at timestamptz;

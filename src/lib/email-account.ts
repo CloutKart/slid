@@ -92,6 +92,70 @@ export async function clearWatch(id: Identity): Promise<void> {
   });
 }
 
+/**
+ * Emails actually delivered through this mailbox in the last 24 hours.
+ *
+ * Rolling window rather than calendar day on purpose: it closes the
+ * 30-at-23:59-plus-30-at-00:01 hole, and sidesteps the local-vs-UTC day
+ * boundary that has already caused one bug in this codebase.
+ *
+ * Counts via='gmail' only, so LinkedIn touches and hand-logged notes — which
+ * also use kind='sent' — don't inflate it. Includes sends slid didn't make:
+ * anything Instantly puts through the same mailbox is captured from SENT.
+ */
+export async function sentLast24h(id: Identity): Promise<number> {
+  return withUser(id, async (client) => {
+    const res = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM journal_event
+       WHERE owner_id = $1 AND kind = 'sent' AND via = 'gmail'
+         AND occurred_at >= now() - interval '24 hours'`,
+      [id.userId],
+    );
+    return res.rows[0]?.n ?? 0;
+  });
+}
+
+/** Hard-bounced contacts vs. emails sent, for the bounce rate. Both scoped to
+ *  the same 30-day window so the ratio is meaningful. */
+export async function bounceStats(id: Identity): Promise<{ bounced: number; sent: number }> {
+  return withUser(id, async (client) => {
+    const res = await client.query<{ bounced: number; sent: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM contact
+           WHERE owner_id = $1 AND email_status = 'hard_bounce'
+             AND bounced_at >= now() - interval '30 days') AS bounced,
+         (SELECT count(*)::int FROM journal_event
+           WHERE owner_id = $1 AND kind = 'sent' AND via = 'gmail'
+             AND occurred_at >= now() - interval '30 days') AS sent`,
+      [id.userId],
+    );
+    return res.rows[0] ?? { bounced: 0, sent: 0 };
+  });
+}
+
+export type WarmupState = { warmupStartedAt: string | null; plateau: number | null };
+
+export async function getWarmupState(id: Identity): Promise<WarmupState> {
+  return withUser(id, async (client) => {
+    const res = await client.query<{ warmup_started_at: string | null; daily_send_plateau: number | null }>(
+      `SELECT warmup_started_at, daily_send_plateau FROM email_account
+       WHERE owner_id = $1 ORDER BY created_at ASC LIMIT 1`,
+      [id.userId],
+    );
+    const row = res.rows[0];
+    return { warmupStartedAt: row?.warmup_started_at ?? null, plateau: row?.daily_send_plateau ?? null };
+  });
+}
+
+export async function setWarmupState(id: Identity, state: WarmupState): Promise<void> {
+  await withUser(id, async (client) => {
+    await client.query(
+      `UPDATE email_account SET warmup_started_at = $2, daily_send_plateau = $3 WHERE owner_id = $1`,
+      [id.userId, state.warmupStartedAt, state.plateau],
+    );
+  });
+}
+
 export type RenewResult = { email: string; ok: boolean; expiration?: string | null; error?: string };
 
 /** Re-register the Gmail watch for every connected mailbox. Watches expire in
@@ -247,9 +311,12 @@ export async function applyOutboundSend(
       created = true;
     }
 
+    // via='gmail' is what makes this count toward daily sending volume — this
+    // path is how Instantly's sends get seen, since they go out through the
+    // same connected mailbox and land in its SENT folder.
     const inserted = await client.query(
-      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id)
-       VALUES ($1, $2, 'sent', $3, $4)
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id, via)
+       VALUES ($1, $2, 'sent', $3, $4, 'gmail')
        ON CONFLICT (owner_id, external_id) DO NOTHING
        RETURNING id`,
       [contactId, ownerId, s.snippet || s.subject || "(sent)", s.messageId],
@@ -271,6 +338,58 @@ export async function applyOutboundSend(
       );
     }
     return { matched: true, created, contactId };
+  });
+}
+
+/**
+ * Record a delivery failure against whichever card owns the failed address.
+ *
+ * A HARD bounce marks the address dead so the composer can warn before anyone
+ * mails it again — continuing to send to addresses that don't exist is what
+ * turns a bounce problem into a reputation problem. A SOFT bounce (full
+ * mailbox, greylisting) is journaled but leaves the address usable, since
+ * treating it as fatal would quietly kill live prospects.
+ *
+ * Deduped by Gmail message id like every other webhook write.
+ */
+export async function applyBounce(
+  ownerId: string,
+  b: { recipient: string; kind: "hard" | "soft"; status: string | null; diagnostic: string | null; messageId: string },
+): Promise<{ matched: boolean; duplicate?: boolean; contactId?: string }> {
+  const id: Identity = { userId: ownerId, role: "member" };
+  return withUser(id, async (client) => {
+    const found = await client.query<{ id: string }>(
+      `SELECT id FROM contact
+       WHERE owner_id = $1 AND email IS NOT NULL AND lower(email) = lower($2)
+       ORDER BY last_activity_at DESC LIMIT 1`,
+      [ownerId, b.recipient],
+    );
+    const contactId = found.rows[0]?.id;
+    if (!contactId) return { matched: false };
+
+    const label = b.kind === "hard" ? "Delivery failed permanently" : "Delivery delayed";
+    const body = [label, b.status ? `(${b.status})` : null, b.diagnostic].filter(Boolean).join(" ");
+    const inserted = await client.query(
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id, via)
+       VALUES ($1, $2, 'note', $3, $4, 'gmail')
+       ON CONFLICT (owner_id, external_id) DO NOTHING
+       RETURNING id`,
+      [contactId, ownerId, body, b.messageId],
+    );
+    if (inserted.rowCount === 0) return { matched: true, duplicate: true, contactId };
+
+    // Only a hard bounce condemns the address. Note this does NOT bump
+    // last_activity_at: a bounce is not engagement, and letting it reset the
+    // follow-up clock would hide a dead card from the very nudges meant to
+    // surface it.
+    await client.query(
+      `UPDATE contact
+       SET email_status = $2,
+           bounced_at = now()
+       WHERE id = $1`,
+      [contactId, b.kind === "hard" ? "hard_bounce" : "soft_bounce"],
+    );
+    return { matched: true, contactId };
   });
 }
 

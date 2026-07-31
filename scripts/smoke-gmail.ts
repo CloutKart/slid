@@ -68,6 +68,7 @@ function makeMsg(over: Partial<ParsedMessage>): ParsedMessage {
     snippet: "Sounds great, what's turnaround?",
     body: "Sounds great, what's turnaround?",
     calendarNotice: null,
+    deliveryStatus: null,
     labelIds: ["INBOX"],
     ...over,
   };

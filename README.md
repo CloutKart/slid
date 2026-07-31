@@ -85,6 +85,7 @@ two transaction-local GUCs (`app.user_id`, `app.role`). RLS policies in
 | `npx tsx scripts/smoke-ai.ts` | AI parsers + per-lead curation + Groq-stub path + contact_ai/tasks (no real key needed) |
 | `npx tsx scripts/smoke-linkedin.ts` | ingest tokens + match/create/dedupe + inbound→Replied + no-automation invariant |
 | `npx tsx scripts/smoke-support.ts` | CSV import + anti-generic guardrail + analytics + search + templates + tags |
+| `npx tsx scripts/smoke-deliverability.ts` | SPF/DKIM/DMARC parsing + warmup ramp + spam risk + bounce parsing (all offline) |
 
 ## Gmail setup (Phase 2)
 

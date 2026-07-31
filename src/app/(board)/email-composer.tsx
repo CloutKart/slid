@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { AttachmentPreview, Contact, Draft, DraftTone } from "@/lib/types";
 import { countdownTo, followUpDraftLocked, followUpLockMessage } from "@/lib/followup";
-import { checkTemplated } from "@/lib/guardrail";
+import { checkSpamRisk, checkTemplated } from "@/lib/guardrail";
+import type { VolumeStatus } from "@/lib/deliverability";
 import { mdToHtml } from "@/lib/markdown";
 import { toast } from "./toast";
 import { useEscape } from "./use-escape";
@@ -78,6 +79,9 @@ export default function EmailComposer({
   const [refineInput, setRefineInput] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Sending volume through this mailbox in the last 24h, including whatever
+  // Instantly put through it. Advisory: never gates the Send button.
+  const [volume, setVolume] = useState<VolumeStatus | null>(null);
   // Esc closes the image lightbox before the card itself (layer stack).
   useEscape(!!lightbox, () => setLightbox(null));
   const fileRef = useRef<HTMLInputElement>(null);
@@ -128,6 +132,22 @@ export default function EmailComposer({
       active = false;
     };
   }, [contact.id]);
+
+  // Only for a board you can write to — it describes YOUR mailbox, and the
+  // route is own-mailbox-only anyway.
+  useEffect(() => {
+    if (!canWrite) return;
+    let active = true;
+    fetch("/api/deliverability")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && d?.connected && d.volume) setVolume(d.volume);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [canWrite]);
 
   useEffect(() => {
     let active = true;
@@ -447,9 +467,11 @@ export default function EmailComposer({
         </div>
       )}
 
-      {/* Does it read like a human wrote it? Same check the templates modal uses. */}
+      {/* Two different questions, deliberately separate chips: does it read like
+          a human wrote it (templated), and will a filter bin it (spam risk). A
+          message can be warm and personal and still trip every filter there is. */}
       {body.trim().length > 40 && !preview && (
-        <div style={{ marginTop: 6 }}>
+        <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
           {(() => {
             const w = checkTemplated(body);
             return w.tooTemplated ? (
@@ -458,6 +480,23 @@ export default function EmailComposer({
               </span>
             ) : (
               <span className={styles.chip}>reads specific ✓</span>
+            );
+          })()}
+          {(() => {
+            const risk = checkSpamRisk({
+              subject,
+              body,
+              attachmentCount: files.length,
+              isFirstTouch: !isReply,
+            });
+            if (risk.level === "clean") return <span className={styles.chip}>spam risk low ✓</span>;
+            return (
+              <span
+                className={risk.level === "risky" ? styles.chipAccent : styles.chip}
+                title={risk.reasons.join("; ")}
+              >
+                {risk.level === "risky" ? "spam risk high" : "spam risk"} — {risk.reasons[0]}
+              </span>
             );
           })()}
         </div>
@@ -553,9 +592,37 @@ export default function EmailComposer({
         </>
       )}
 
+      {/* This address previously bounced. A hard bounce means it no longer
+          exists — mailing it again does nothing but damage the sending domain,
+          which is the whole reason it's flagged here rather than silently. */}
+      {canWrite && contact.email_status === "hard_bounce" && (
+        <div className={styles.chipAccent} style={{ marginTop: 8, display: "block", padding: "6px 8px" }}>
+          this address bounced permanently — it no longer exists. Sending again only hurts your domain
+          reputation; find another address instead.
+        </div>
+      )}
+      {canWrite && contact.email_status === "soft_bounce" && (
+        <div className={styles.aiNote} style={{ marginTop: 8 }}>
+          last delivery here was deferred (full mailbox or a temporary block) — worth a retry, but
+          keep an eye on it
+        </div>
+      )}
+
       {error && (
         <div className={styles.chipAccent} style={{ marginTop: 8, display: "block", padding: "6px 8px" }}>
           {error}
+        </div>
+      )}
+
+      {/* Total volume through this mailbox, Instantly's included. Advisory: the
+          Send button stays enabled at any number. */}
+      {canWrite && volume && volume.level !== "ok" && (
+        <div
+          className={volume.level === "over" ? styles.chipAccent : styles.aiNote}
+          style={{ marginTop: 8, display: "block", padding: "6px 8px" }}
+        >
+          {volume.label}
+          {volume.level === "over" && " — every extra send while the domain is young costs reputation"}
         </div>
       )}
 

@@ -110,8 +110,9 @@ export async function POST(req: Request): Promise<NextResponse> {
       ? `${plain}\n\n[attached: ${attachments.map((a) => a.filename).join(", ")}]`
       : plain;
     // Stamped with the Gmail message id so the SENT copy the webhook picks up
-    // recognises this as already journaled (see applyOutboundSend).
-    await addEvent(session, input.contactId, "sent", note, sent.id);
+    // recognises this as already journaled (see applyOutboundSend), and with
+    // via='gmail' so it counts toward the daily sending volume.
+    await addEvent(session, input.contactId, "sent", note, sent.id, "gmail");
     if (sent.threadId && sent.threadId !== contact.gmail_thread_id) {
       await setGmailThread(session, input.contactId, sent.threadId);
     }

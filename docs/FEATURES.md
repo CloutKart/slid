@@ -320,7 +320,44 @@ and a one-click join button in the AI panel.
 
 ---
 
-## 9. Analytics
+## 9. Deliverability & domain reputation
+
+A cold-email domain is easy to burn and slow to recover. Because Instantly
+sends through the same connected Gmail, slid's sent-capture sees **total**
+outbound volume — its own and Instantly's — which makes it a useful vantage
+point even though it sends only a fraction of it.
+
+Everything here is **advisory**. Nothing blocks a send: slid can't intercept
+Instantly's volume anyway, so gating its own small share would be theatre.
+
+- **SPF / DKIM / DMARC checker** — resolves the connected mailbox's domain and
+  reports each record as pass/warn/fail with the literal record to publish when
+  something's wrong. Two SPF records is a hard fail (receivers permerror, which
+  authorises nobody); an empty DKIM `p=` is a revoked key; `p=none` on DMARC is
+  a warning rather than a pass, since monitor-only still delivers spoofed mail.
+- **Warmup ramp** — a conservative daily ceiling by age of the domain
+  (10 → 20 → 35 → 50 → 75 → plateau), against a rolling 24-hour count of
+  everything sent through the mailbox. Rolling rather than calendar-day, which
+  closes the send-30-at-23:59-and-30-more-at-00:01 hole and sidesteps
+  local-vs-UTC boundary bugs.
+- **Spam-risk checker** — a second, separate chip beside the existing
+  "reads specific ✓": trigger phrases, shouting, link count, URL shorteners,
+  attachments on a first touch, and a faked `Re:` subject. Tuned so a genuinely
+  good cold email scores clean — a checker that flags everything gets ignored.
+  The trigger list is also fed to the AI generation prompt, the same contract
+  the cliché list already has.
+- **Bounce detection** — delivery-failure reports arriving in the watched inbox
+  are parsed from their `message/delivery-status` part, separating hard (5.x.x,
+  address is dead) from soft (4.x.x, temporary). A hard bounce marks the card
+  and warns before anyone mails that address again; continuing to send to dead
+  addresses is what turns a bounce problem into a reputation problem. Bounces
+  deliberately don't bump `last_activity_at` — a failure isn't engagement, and
+  letting it reset the follow-up clock would hide the dead card.
+- **Stats panel** — 24h volume vs. ceiling, warmup day, 30-day bounce rate, and
+  the three DNS records, shown above the pipeline numbers on the grounds that if
+  the domain is unhealthy none of those numbers are going to improve.
+
+## 10. Analytics
 
 Derived entirely from `contact` + `journal_event` — no separate event store.
 Reply rate by channel, median time-to-reply (hours from first `sent` to first
@@ -329,7 +366,7 @@ activity chart (touches vs. replies).
 
 ---
 
-## 10. Security model
+## 11. Security model
 
 The single load-bearing decision in the schema: the app connects as
 `outreach_app`, a Postgres role **without `BYPASSRLS`**, and Row-Level
@@ -357,7 +394,7 @@ posture of the RLS layer itself.
 
 ---
 
-## 11. What's deliberately *not* here
+## 12. What's deliberately *not* here
 
 - **No automated sending of any kind.** Every email is a human clicking Send.
   AI drafts, suggests, classifies — never dispatches.

@@ -54,6 +54,9 @@ export type ParsedMessage = {
   /** Set when this is a Google Calendar notification (RSVP / invite / update):
    *  a short journal line to log instead of the noisy notification body. */
   calendarNotice: CalendarNotice | null;
+  /** Raw `message/delivery-status` part, when the message is a bounce report.
+   *  Parsed by parseDeliveryStatus into the failed address + status code. */
+  deliveryStatus: string | null;
   labelIds: string[];
 };
 
@@ -77,6 +80,67 @@ export function isInboundReply(msg: ParsedMessage, mailbox: string): boolean {
   if (msg.labelIds.includes("SENT") || msg.labelIds.includes("DRAFT")) return false;
   if (!msg.fromEmail) return false;
   return msg.fromEmail !== mailbox.toLowerCase();
+}
+
+// ---- Bounce detection (pure) ----------------------------------------------
+// A bounce is the single most damaging thing a sending domain can accumulate:
+// mailbox providers read "keeps mailing addresses that don't exist" as "isn't
+// checking their list", and act accordingly. slid is already reading the inbox
+// these arrive in, so catching them is nearly free.
+//
+// The structured `message/delivery-status` part is the reliable source — it
+// carries the failed address and an RFC 3463 status code — so it is preferred
+// over scraping the human-readable body, which varies by provider.
+
+export type BounceKind = "hard" | "soft";
+
+export type Bounce = {
+  kind: BounceKind;
+  /** The address that failed, lowercased. */
+  recipient: string;
+  /** RFC 3463 status (e.g. "5.1.1"), when the report included one. */
+  status: string | null;
+  /** The server's own explanation, trimmed, for the journal line. */
+  diagnostic: string | null;
+};
+
+/**
+ * Parse a `message/delivery-status` body.
+ *
+ * The 5.x.x / 4.x.x distinction is the one that matters: 5 is permanent (the
+ * address does not exist — never send there again), 4 is transient (full
+ * mailbox, greylisting — worth retrying). Treating a soft bounce as fatal
+ * would quietly delete live prospects, so they are recorded but not condemned.
+ */
+export function parseDeliveryStatus(dsn: string): Bounce | null {
+  const recipient = dsn.match(/^Final-Recipient:\s*[^;]*;\s*(.+)$/im)?.[1]?.trim().replace(/^<|>$/g, "");
+  if (!recipient) return null;
+  const email = parseEmail(recipient);
+  if (!email) return null;
+
+  const status = dsn.match(/^Status:\s*([245]\.\d+\.\d+)/im)?.[1] ?? null;
+  const action = dsn.match(/^Action:\s*(\w+)/im)?.[1]?.toLowerCase();
+  const diagnostic = dsn.match(/^Diagnostic-Code:\s*(.+)$/im)?.[1]?.trim() ?? null;
+
+  // Prefer the status code; fall back to Action: failed when it's absent.
+  const hard = status ? status.startsWith("5") : action === "failed";
+  return {
+    kind: hard ? "hard" : "soft",
+    recipient: email,
+    status,
+    diagnostic: diagnostic ? diagnostic.slice(0, 200) : null,
+  };
+}
+
+/** True if this message is a delivery failure report rather than a real reply. */
+export function isBounceMessage(msg: ParsedMessage): boolean {
+  const from = (msg.fromEmail ?? "").toLowerCase();
+  if (/^(mailer-daemon|postmaster)@/.test(from)) return true;
+  if (msg.deliveryStatus) return true;
+  // Some providers send from a normal address with a telltale subject.
+  return /^(undeliverable|delivery status notification|returned mail|mail delivery failed)/i.test(
+    (msg.subject ?? "").trim(),
+  );
 }
 
 // ---- Outbound capture (pure) ----------------------------------------------
@@ -649,6 +713,7 @@ export async function getMessage(accessToken: string, id: string): Promise<Parse
     snippet,
     body: body || snippet,
     calendarNotice: parseCalendarNotice({ from, subject, hasCalendarPart }),
+    deliveryStatus: json.payload ? findMimePart(json.payload, "message/delivery-status") : null,
     labelIds: json.labelIds ?? [],
   };
 }

@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import {
   decodePubSub,
   getMessage,
+  isBounceMessage,
   isInboundReply,
   isOutboundSend,
+  parseDeliveryStatus,
   listAddedMessages,
   outboundVerdict,
   refreshAccessToken,
@@ -11,6 +13,7 @@ import {
 } from "@/lib/gmail";
 import {
   applyCalendarNotice,
+  applyBounce,
   applyInboundReply,
   applyOutboundSend,
   getEmailAccount,
@@ -72,6 +75,19 @@ async function processNotification(note: GmailNotification): Promise<void> {
           subject: msg.subject,
           mayCreate: verdict.capture,
         }).catch((err) => console.error("applyOutboundSend failed:", err));
+      }
+      continue;
+    }
+
+    // A bounce arrives as ordinary inbound mail, so it must be caught BEFORE
+    // the reply path — otherwise mailer-daemon gets treated as a prospect
+    // writing back, moving the card to Replied and flagging it unread.
+    if (isBounceMessage(msg)) {
+      const bounce = msg.deliveryStatus ? parseDeliveryStatus(msg.deliveryStatus) : null;
+      if (bounce) {
+        await applyBounce(ownerId, { ...bounce, messageId: msg.id }).catch((err) =>
+          console.error("applyBounce failed:", err),
+        );
       }
       continue;
     }
