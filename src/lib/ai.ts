@@ -257,14 +257,18 @@ const DRAFT_JSON =
 
 /** A REPLY: they wrote to us, we answer them. */
 export function buildDraftPrompt(ctx: LeadContext): Msg[] {
+  const orgName = ctx.senderOrg ? ctx.senderOrg : "our company";
   return [
     {
       role: "system",
       content:
         "You draft a reply to an email a prospect just sent. The human will read it, tweak it, and send it themselves.\n\n" +
         STYLE +
-        "\n\nFor a reply specifically: answer the actual question they asked, directly, in the first line or two. " +
-        "If you owe them something (see 'Still owed to them'), say when it's coming. " +
+        "\n\nFor a REPLY specifically, strictly follow this high-converting structure:\n" +
+        "1. SALUTATION: '[FirstName],' on its own line (e.g. 'Marcus,'). Never use 'Thanks for reaching out', 'Great question', or pleasantries.\n" +
+        "2. DIRECT ANSWER FIRST: Answer the actual question, objection, or point they raised directly in the first sentence. Be direct, clear, and confident.\n" +
+        "3. PROOF / VALUE ADD: Give 1-2 sentences of concrete context, proof point, or how " + orgName + " executes it. If you owe them something (see 'Still owed to them'), say when it's coming.\n" +
+        "4. SINGLE CLEAR NEXT STEP: End with one low-friction next step (e.g. proposed meeting times or single closing question).\n\n" +
         DRAFT_JSON +
         " " +
         GROUNDING,
