@@ -25,7 +25,8 @@ import {
   setDigest,
   upsertContactAI,
 } from "@/lib/ai-store";
-import { addEvent } from "@/lib/queries";
+import { addEvent, getContact } from "@/lib/queries";
+import { followUpDraftLocked, nextFollowUpDueAt } from "@/lib/followup";
 
 // GET  /api/ai?contactId=  -> { ai, tasks }         (read; own-or-founder)
 // POST /api/ai             -> run an AI action       (mutate; own-board only)
@@ -97,6 +98,19 @@ export async function POST(req: Request): Promise<NextResponse> {
         return NextResponse.json({ classify: r });
       }
       case "draft": {
+        // A Reached-out card with no reply is ALWAYS the follow-up branch
+        // (needsFollowUp is true whenever we're the one waiting) — gate it here
+        // rather than in draftForLead so the UI's "hidden until due" and the
+        // API's "refused until due" can never say different things. The UI
+        // hides the button for exactly this reason; this only fires on a stale
+        // page, a race with a stage change, or a direct API call.
+        const contact = await getContact(session, input.contactId);
+        if (contact && followUpDraftLocked(contact, Date.now())) {
+          return NextResponse.json(
+            { error: "not_due", dueAt: nextFollowUpDueAt(contact) },
+            { status: 409 },
+          );
+        }
         // Pick the right email for the lead's state: a pending inbound reply means
         // we owe them an answer; otherwise they've gone quiet and it's a follow-up.
         const drafts = await draftForLead(ctx);

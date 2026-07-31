@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Contact, ContactAI, Draft, DraftTone, Stage, Task } from "@/lib/types";
-import { countdownTo, localFromProposed } from "@/lib/followup";
+import { countdownTo, followUpDraftLocked, followUpLockMessage, localFromProposed } from "@/lib/followup";
 import { CalendarPicker } from "./calendar-popup";
 import styles from "./board.module.css";
 
@@ -238,6 +238,7 @@ export default function AIPanel({
     }
   }
 
+  const draftLocked = followUpDraftLocked(contact, now);
   const showSuggestedMove =
     !dismissMove && ai?.suggested_stage && ai.suggested_stage !== contact.stage;
   const proposal = ai?.proposed_meeting;
@@ -340,8 +341,19 @@ export default function AIPanel({
         </div>
       )}
 
-      {/* Draft replies — only when the composer isn't handling them */}
-      {!hideDrafts && ai?.drafts && ai.drafts.length > 0 && (
+      {/* Draft replies — only when the composer isn't handling them, and only
+          once a follow-up is actually due for a Reached-out card (drafting the
+          day you sent the first message is premature; Replied/In-talks cards
+          are never gated). */}
+      {!hideDrafts && draftLocked && (
+        <div className={styles.aiBlock}>
+          <p className="eyebrow" style={{ marginBottom: 4 }}>
+            draft reply
+          </p>
+          <div className={styles.aiNote}>{followUpLockMessage(contact, now)}</div>
+        </div>
+      )}
+      {!hideDrafts && !draftLocked && ai?.drafts && ai.drafts.length > 0 && (
         <div className={styles.aiBlock}>
           <p className="eyebrow" style={{ marginBottom: 4 }}>
             draft reply — edit &amp; send from your email
@@ -525,7 +537,12 @@ export default function AIPanel({
           >
             {busy === "analyze" ? "analyzing…" : "analyze"}
           </button>
-          <button className="btn" disabled={!!busy} onClick={() => run("draft")}>
+          <button
+            className="btn"
+            disabled={!!busy || draftLocked}
+            title={draftLocked ? followUpLockMessage(contact, now) : undefined}
+            onClick={() => run("draft")}
+          >
             draft
           </button>
         </div>

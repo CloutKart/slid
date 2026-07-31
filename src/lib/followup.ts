@@ -73,6 +73,45 @@ export function isDueForFollowup(c: Contact, now: number): boolean {
   return daysSince(c.last_activity_at, now) >= CADENCE_DAYS[c.stage];
 }
 
+// ---- Follow-up drafting gate ----------------------------------------------
+// Reached out is the one stage where drafting a "follow-up" the same day you
+// sent the first email is premature — the cadence exists precisely so a nudge
+// doesn't go out before enough silence has actually passed. Replied/In talks
+// are never gated: you owe them an answer, or you're mid-conversation, and
+// either way drafting on demand is exactly the point.
+
+const GATED_STAGES: Stage[] = ["contacted"];
+
+/** True while AI-assisted follow-up drafting should stay off for this card —
+ *  i.e. it's in a gated stage and isn't yet due (including while snoozed). */
+export function followUpDraftLocked(c: Contact, now: number): boolean {
+  return GATED_STAGES.includes(c.stage) && !isDueForFollowup(c, now);
+}
+
+/** When this stage's cadence lapses, counted from last_activity_at. A pure
+ *  deadline calculator with no opinion on `now` — it returns a timestamp even
+ *  for a card that's already past it. Callers who care whether that means
+ *  "due" check isDueForFollowup/followUpDraftLocked themselves; this only
+ *  answers "when". Null when the stage has no cadence at all (won). */
+export function nextFollowUpDueAt(c: Contact): string | null {
+  const cadenceDays = CADENCE_DAYS[c.stage];
+  if (!isFinite(cadenceDays)) return null;
+  return new Date(new Date(c.last_activity_at).getTime() + cadenceDays * DAY_MS).toISOString();
+}
+
+/** Copy for the note shown in place of the draft controls while locked. Shared
+ *  by the composer and the AI panel so the two can't drift into saying
+ *  different things about the same card. Snoozed reads differently from
+ *  "hasn't been long enough" — one is a deliberate choice, the other is time
+ *  passing — so they get separate wording rather than one blanket message. */
+export function followUpLockMessage(c: Contact, now: number): string {
+  if (isSnoozed(c, now)) {
+    return `snoozed until ${new Date(c.snooze_until!).toLocaleDateString()} — draft unlocks when it wakes`;
+  }
+  const dueAt = nextFollowUpDueAt(c);
+  return dueAt ? `no follow-up due yet — draft unlocks ${countdownTo(dueAt, now)}` : "no follow-up due yet";
+}
+
 // ---- Relationship health -------------------------------------------------
 // A calm status signal (not a lead score) derived only from stage + activity:
 //   active  — a live conversation (unread reply, in talks, replied, or closed)

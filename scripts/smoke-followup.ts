@@ -11,9 +11,12 @@
  */
 import {
   bucketToday,
+  followUpDraftLocked,
+  followUpLockMessage,
   isDueForFollowup,
   isMeetingToday,
   isSnoozed,
+  nextFollowUpDueAt,
   todayCount,
 } from "@/lib/followup";
 import { getBoard, scheduleMeeting, snoozeCard, unsnoozeCard } from "@/lib/queries";
@@ -78,6 +81,59 @@ async function main() {
   check("snoozed to future is not due", !isDueForFollowup(contact({ snooze_until: iso(3 * 86_400_000) }), NOW));
   check("past snooze is awake", !isSnoozed(contact({ snooze_until: iso(-86_400_000) }), NOW));
   check("meeting later today detected", isMeetingToday(contact({ next_meeting_at: iso(2 * 3_600_000) }), NOW));
+
+  console.log("follow-up draft gate:");
+  // contacted cadence is 3 days.
+  check(
+    "reached-out card, sent minutes ago, is locked",
+    followUpDraftLocked(contact({ stage: "contacted", last_activity_at: iso(-5 * 60_000) }), NOW),
+  );
+  check(
+    "reached-out card, 1 day quiet, is still locked",
+    followUpDraftLocked(contact({ stage: "contacted", last_activity_at: iso(-86_400_000) }), NOW),
+  );
+  check(
+    "reached-out card, 3 days quiet, unlocks",
+    !followUpDraftLocked(contact({ stage: "contacted", last_activity_at: iso(-3 * 86_400_000) }), NOW),
+  );
+  check(
+    "reached-out card, snoozed, stays locked even past cadence",
+    followUpDraftLocked(
+      contact({ stage: "contacted", last_activity_at: iso(-9 * 86_400_000), snooze_until: iso(86_400_000) }),
+      NOW,
+    ),
+  );
+  check(
+    "replied card is NEVER gated, even sent seconds ago — you owe them an answer",
+    !followUpDraftLocked(contact({ stage: "replied", last_activity_at: iso(-1000) }), NOW),
+  );
+  check(
+    "in-talks card is NEVER gated — mid-conversation",
+    !followUpDraftLocked(contact({ stage: "meeting", last_activity_at: iso(-1000) }), NOW),
+  );
+  check(
+    "queued card is not gated by this rule (no outreach sent yet)",
+    !followUpDraftLocked(contact({ stage: "queued", last_activity_at: iso(-1000) }), NOW),
+  );
+  check("closed card is never gated", !followUpDraftLocked(contact({ stage: "won", last_activity_at: iso(-1000) }), NOW));
+
+  const freshlySent = contact({ stage: "contacted", last_activity_at: iso(0) });
+  check("nextFollowUpDueAt lands ~3 days out", Math.abs(new Date(nextFollowUpDueAt(freshlySent)!).getTime() - (NOW + 3 * 86_400_000)) < 60_000);
+  check(
+    "nextFollowUpDueAt still reports a real deadline for an already-due card — it has no opinion on 'now'",
+    nextFollowUpDueAt(contact({ stage: "contacted", last_activity_at: iso(-5 * 86_400_000) })) ===
+      iso(-2 * 86_400_000),
+  );
+  check("nextFollowUpDueAt is null for a stage with no cadence (won)", nextFollowUpDueAt(contact({ stage: "won" })) === null);
+
+  check(
+    "lock message counts down when just not-due-yet",
+    followUpLockMessage(freshlySent, NOW).includes("unlocks in"),
+  );
+  check(
+    "lock message names the wake date when snoozed, not a countdown",
+    followUpLockMessage(contact({ stage: "contacted", snooze_until: iso(2 * 86_400_000) }), NOW).startsWith("snoozed until"),
+  );
 
   const bucket = bucketToday(
     [

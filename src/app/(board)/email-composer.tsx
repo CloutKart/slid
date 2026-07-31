@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AttachmentPreview, Contact, Draft, DraftTone } from "@/lib/types";
-import { countdownTo } from "@/lib/followup";
+import { countdownTo, followUpDraftLocked, followUpLockMessage } from "@/lib/followup";
 import { checkTemplated } from "@/lib/guardrail";
 import { mdToHtml } from "@/lib/markdown";
 import { toast } from "./toast";
@@ -60,6 +60,10 @@ export default function EmailComposer({
   onSent: (c: Contact) => void;
 }) {
   const isReply = !!contact.gmail_thread_id;
+  // Reached-out cards get one follow-up email per cadence period, not one per
+  // click — drafting the day you sent the first message is premature. Replied
+  // / In-talks cards are never gated (see followUpDraftLocked).
+  const draftLocked = followUpDraftLocked(contact, now);
   const [to, setTo] = useState(contact.email ?? "");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -78,6 +82,14 @@ export default function EmailComposer({
   useEscape(!!lightbox, () => setLightbox(null));
   const fileRef = useRef<HTMLInputElement>(null);
   const seeded = useRef(false);
+  // The seed-fetch effect below only fires on contact.id — i.e. once, at open
+  // — so it wants draftLocked's value AT THAT MOMENT, not a live subscription
+  // that would re-run the fetch every time the shared clock ticks. A ref reads
+  // the current value without becoming a dependency, same pattern as filesRef.
+  const draftLockedRef = useRef(draftLocked);
+  useEffect(() => {
+    draftLockedRef.current = draftLocked;
+  }, [draftLocked]);
   // Mirror of `files` so the unmount cleanup can revoke blob URLs without
   // re-running (and prematurely revoking) on every upload.
   const filesRef = useRef<StagedFile[]>([]);
@@ -103,7 +115,9 @@ export default function EmailComposer({
         setAiEnabled(!!d.aiEnabled);
         const list: Draft[] = d.ai?.drafts ?? [];
         setDrafts(list);
-        if (list[0] && !seeded.current) {
+        // Don't auto-fill the body from a stored draft while locked — that
+        // would leak the "disabled" section's content in through the back door.
+        if (list[0] && !seeded.current && !draftLockedRef.current) {
           seeded.current = true;
           setTone(list[0].tone);
           setBody(list[0].text);
@@ -141,7 +155,12 @@ export default function EmailComposer({
           ...(action === "refine" ? { draft: body, instruction: refineInput.trim(), ...(tone ? { tone } : {}) } : {}),
         }),
       });
-      if (!res.ok) return setError("AI request failed");
+      if (!res.ok) {
+        // Belt-and-suspenders: the button is hidden while locked, so this only
+        // fires on a stale page or a stage change that happened mid-click.
+        if (res.status === 409) return setError("no follow-up due yet — refresh the card");
+        return setError("AI request failed");
+      }
       const d = await res.json();
       if (action === "refine" && d.draft) {
         setBody(d.draft.text);
@@ -334,7 +353,7 @@ export default function EmailComposer({
         )}
       </div>
 
-      {drafts.length > 0 && (
+      {!draftLocked && drafts.length > 0 && (
         <div className={styles.toneTabs} style={{ marginTop: 8 }}>
           {drafts.map((d) => (
             <button
@@ -390,7 +409,7 @@ export default function EmailComposer({
         />
       )}
 
-      {canWrite && aiEnabled && (
+      {canWrite && aiEnabled && !draftLocked && (
         <div className={styles.actionRow} style={{ marginTop: 6 }}>
           <input
             className="input"
@@ -416,6 +435,15 @@ export default function EmailComposer({
                   ? "draft follow-up"
                   : "draft reply"}
           </button>
+        </div>
+      )}
+
+      {/* In place of the draft controls while the cadence hasn't elapsed yet —
+          writing and sending by hand is still fully available above; only the
+          AI-generated nudge is held back. */}
+      {canWrite && aiEnabled && draftLocked && (
+        <div className={styles.aiNote} style={{ marginTop: 6 }}>
+          {followUpLockMessage(contact, now)}
         </div>
       )}
 

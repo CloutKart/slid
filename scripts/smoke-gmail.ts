@@ -28,6 +28,7 @@ import {
   stripQuotedReply,
   type ParsedMessage,
 } from "@/lib/gmail";
+import { followUpDraftLocked } from "@/lib/followup";
 import {
   applyInboundReply,
   applyOutboundSend,
@@ -274,6 +275,11 @@ async function main() {
   const fresh = outBoard.find((c) => c.id === out1.contactId);
   check("…the new card lands in 'contacted' (Reached out)", fresh?.stage === "contacted");
   check("…with their name, address and thread cached", fresh?.name === "Fresh Prospect" && fresh?.email === stranger && !!fresh?.gmail_thread_id);
+  // A card the sent-capture just created is exactly the realistic case the
+  // follow-up draft gate exists for: reached out seconds ago, nothing to nudge
+  // yet. Confirms the DB row the gate reads matches what getContact returns —
+  // the same call the /api/ai route makes before honouring a "draft" request.
+  check("…and drafting a follow-up on it is locked (just reached out)", !!fresh && followUpDraftLocked(fresh, Date.now()));
 
   // The same Gmail message arriving again (a redelivery, or slid's own send
   // coming back through the webhook) must not journal or create twice.
