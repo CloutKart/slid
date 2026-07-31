@@ -5,9 +5,12 @@ export const metadata: Metadata = {
   title: "slid",
   description: "A kanban ledger for personal-scale client outreach.",
   icons: {
-    icon: "/logo.png",
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/icon.png", type: "image/png" },
+    ],
     shortcut: "/favicon.ico",
-    apple: "/logo.png",
+    apple: "/apple-touch-icon.png",
   },
 };
 
