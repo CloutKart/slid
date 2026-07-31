@@ -13,6 +13,7 @@ import {
   setTags,
   snoozeCard,
   unsnoozeCard,
+  updateContactDetails,
 } from "@/lib/queries";
 
 const stage = z.enum(["queued", "contacted", "replied", "meeting", "won"]);
@@ -45,6 +46,17 @@ const patchSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("unsnooze"), contactId: z.uuid() }),
   z.object({ action: z.literal("schedule_meeting"), contactId: z.uuid(), at: z.iso.datetime().nullable() }),
   z.object({ action: z.literal("tags"), contactId: z.uuid(), tags: z.array(z.string().max(40)).max(20) }),
+  z.object({
+    action: z.literal("update"),
+    contactId: z.uuid(),
+    name: z.string().trim().min(1).max(200).optional(),
+    company: z.string().max(200).nullish(),
+    role_title: z.string().max(200).nullish(),
+    channel: channel.optional(),
+    email: z.string().nullish().or(z.literal("")),
+    linkedin_url: z.string().max(500).nullish().or(z.literal("")),
+    digest: z.string().max(1000).nullish(),
+  }),
 ]);
 
 function fail(err: unknown): NextResponse {
@@ -130,6 +142,20 @@ export async function PATCH(req: Request): Promise<NextResponse> {
       }
       case "tags": {
         const contact = await setTags(session, input.contactId, input.tags);
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "update": {
+        const contact = await updateContactDetails(session, input.contactId, {
+          name: input.name,
+          company: input.company,
+          role_title: input.role_title,
+          channel: input.channel,
+          email: input.email,
+          linkedin_url: input.linkedin_url,
+          digest: input.digest,
+        });
         return contact
           ? NextResponse.json({ contact })
           : NextResponse.json({ error: "not_writable" }, { status: 404 });

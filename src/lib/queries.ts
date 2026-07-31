@@ -140,6 +140,49 @@ export async function moveCard(
   });
 }
 
+export type UpdateContactInput = {
+  name?: string;
+  company?: string | null;
+  role_title?: string | null;
+  channel?: "email" | "linkedin";
+  email?: string | null;
+  linkedin_url?: string | null;
+  digest?: string | null;
+};
+
+/** Update contact fields (name, company, role, channel, email, linkedin_url, digest). */
+export async function updateContactDetails(
+  session: AppSession,
+  contactId: string,
+  input: UpdateContactInput,
+): Promise<Contact | null> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<Contact>(
+      `UPDATE contact
+       SET name = COALESCE($2, name),
+           company = $3,
+           role_title = $4,
+           channel = COALESCE($5, channel),
+           email = $6,
+           linkedin_url = $7,
+           digest = $8,
+           last_activity_at = now()
+       WHERE id = $1 RETURNING ${CONTACT_COLS}`,
+      [
+        contactId,
+        input.name?.trim() || null,
+        input.company?.trim() || null,
+        input.role_title?.trim() || null,
+        input.channel ?? null,
+        input.email?.trim().toLowerCase() || null,
+        input.linkedin_url?.trim() || null,
+        input.digest?.trim() || null,
+      ],
+    );
+    return res.rows[0] ?? null;
+  });
+}
+
 /** Append a journal touch (log message/meeting/note) and bump activity.
  *
  *  `externalId` stamps the touch with the provider's own id — pass the Gmail

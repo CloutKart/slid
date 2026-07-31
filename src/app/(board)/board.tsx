@@ -203,6 +203,7 @@ export default function Board({
   const [choreoHideId, setChoreoHideId] = useState<string | null>(null);
   const [highlightStage, setHighlightStage] = useState<Stage | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+  const [openEditDirectly, setOpenEditDirectly] = useState(false);
   const choreoSkipFlipRef = useRef<string | null>(null);
 
   const canWrite = viewOwner === session.userId;
@@ -321,9 +322,10 @@ export default function Board({
 
   // `rect` (the clicked tile's bounds) lets the expanded card grow out of it.
   // Openers without a tile (bell, palette, today/tasks rows) pass none → a plain pop.
-  async function openCard(id: string, rect?: DOMRect) {
+  async function openCard(id: string, rect?: DOMRect, startEdit?: boolean) {
     setOpenId(id);
     setOpenRect(rect ?? null);
+    setOpenEditDirectly(!!startEdit);
     setShowBell(false);
     const c = contacts.find((x) => x.id === id);
     if (c?.unread && canWrite) {
@@ -912,7 +914,9 @@ export default function Board({
           onClose={() => {
             setOpenId(null);
             setOpenRect(null);
+            setOpenEditDirectly(false);
           }}
+          initialEdit={openEditDirectly}
           onAdvance={() => advance(openContact.id)}
           onEvent={upsertContact}
           onAcceptStage={(stage) => moveStage(openContact.id, stage)}
@@ -1002,7 +1006,7 @@ export default function Board({
         <CardContextMenu
           x={ctxMenu.x}
           y={ctxMenu.y}
-          onEdit={() => { setCtxMenu(null); openCard(ctxMenu.id); }}
+          onEdit={() => { setCtxMenu(null); openCard(ctxMenu.id, undefined, true); }}
           onDelete={() => { setCtxMenu(null); deleteCard(ctxMenu.id); }}
           onClose={() => setCtxMenu(null)}
         />
@@ -1133,6 +1137,7 @@ function CardExpand({
   originRect,
   boardRef,
   boardVisible,
+  initialEdit,
   onClose,
   onAdvance,
   onEvent,
@@ -1151,6 +1156,7 @@ function CardExpand({
   originRect: DOMRect | null;
   boardRef: RefObject<HTMLDivElement | null>;
   boardVisible: boolean;
+  initialEdit?: boolean;
   onClose: () => void;
   onAdvance: () => void;
   onEvent: (c: Contact) => void;
@@ -1172,6 +1178,54 @@ function CardExpand({
   const [meetingBusy, setMeetingBusy] = useState(false);
   const [accepting, setAccepting] = useState<Stage | null>(null);
   const [choreoBusy, setChoreoBusy] = useState(false);
+
+  // Editable details form
+  const [isEditingDetails, setIsEditingDetails] = useState(!!initialEdit);
+  const [editName, setEditName] = useState(contact.name);
+  const [editCompany, setEditCompany] = useState(contact.company ?? "");
+  const [editRole, setEditRole] = useState(contact.role_title ?? "");
+  const [editChannel, setEditChannel] = useState<"email" | "linkedin">(contact.channel);
+  const [editEmail, setEditEmail] = useState(contact.email ?? "");
+  const [editLinkedinUrl, setEditLinkedinUrl] = useState(contact.linkedin_url ?? "");
+  const [editHook, setEditHook] = useState(contact.digest ?? "");
+  const [editBusy, setEditBusy] = useState(false);
+
+  useEffect(() => {
+    setEditName(contact.name);
+    setEditCompany(contact.company ?? "");
+    setEditRole(contact.role_title ?? "");
+    setEditChannel(contact.channel);
+    setEditEmail(contact.email ?? "");
+    setEditLinkedinUrl(contact.linkedin_url ?? "");
+    setEditHook(contact.digest ?? "");
+  }, [contact]);
+
+  async function saveDetails() {
+    if (!editName.trim() || editBusy) return;
+    setEditBusy(true);
+    try {
+      const res = await patch({
+        action: "update",
+        contactId: contact.id,
+        name: editName.trim(),
+        company: editCompany.trim() || null,
+        role_title: editRole.trim() || null,
+        channel: editChannel,
+        email: editEmail.trim() || null,
+        linkedin_url: editLinkedinUrl.trim() || null,
+        digest: editHook.trim() || null,
+      });
+      if (res.contact) {
+        onEvent(res.contact);
+        toast("card details updated ✓");
+        setIsEditingDetails(false);
+      }
+    } catch {
+      toast("couldn't update details — try again", "error");
+    } finally {
+      setEditBusy(false);
+    }
+  }
   // Esc closes the card — unless a nested layer (picker, templates, lightbox)
   // is open; those registered later, so the stack closes them first.
   useEscape(!choreoBusy, onClose);
@@ -1471,17 +1525,102 @@ function CardExpand({
           <button className={styles.drawerClose} onClick={onClose} aria-label="Close" disabled={choreoBusy}>
             ✕
           </button>
-          <div className={styles.cardName} style={{ fontSize: 18 }}>
-            {contact.name}
-          </div>
-          <div className={styles.cardMeta}>
-            {[contact.role_title, contact.company].filter(Boolean).join(" · ")}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div>
+              <div className={styles.cardName} style={{ fontSize: 18 }}>
+                {contact.name}
+              </div>
+              <div className={styles.cardMeta}>
+                {[contact.role_title, contact.company].filter(Boolean).join(" · ")}
+              </div>
+            </div>
+            {canWrite && (
+              <button
+                className="btn"
+                onClick={() => setIsEditingDetails((s) => !s)}
+                style={{ fontSize: 11, padding: "4px 8px" }}
+              >
+                {isEditingDetails ? "cancel" : "✎ edit details"}
+              </button>
+            )}
           </div>
         </div>
 
         <div className={styles.cardCols}>
         <div className={styles.drawerBody}>
           <p className={styles.colLabel}>context</p>
+
+          {isEditingDetails && canWrite && (
+            <div style={{ border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 14, marginBottom: 16, background: "var(--panel)" }}>
+              <p className="eyebrow" style={{ marginBottom: 14 }}>
+                // edit details
+              </p>
+              <div className={styles.field} style={{ marginBottom: 10 }}>
+                <label className={styles.label}>Name</label>
+                <input className="input" value={editName} onChange={(e) => setEditName(e.target.value)} autoFocus />
+              </div>
+              <div className={styles.field} style={{ marginBottom: 10 }}>
+                <label className={styles.label}>Company</label>
+                <input className="input" value={editCompany} onChange={(e) => setEditCompany(e.target.value)} />
+              </div>
+              <div className={styles.field} style={{ marginBottom: 10 }}>
+                <label className={styles.label}>Role</label>
+                <input className="input" value={editRole} onChange={(e) => setEditRole(e.target.value)} />
+              </div>
+              <div className={styles.field} style={{ marginBottom: 10 }}>
+                <label className={styles.label}>Channel</label>
+                <div className={styles.segmented}>
+                  <button
+                    className={`${styles.seg} ${editChannel === "email" ? styles.segActive : ""}`}
+                    onClick={() => setEditChannel("email")}
+                  >
+                    [mail]
+                  </button>
+                  <button
+                    className={`${styles.seg} ${editChannel === "linkedin" ? styles.segActive : ""}`}
+                    onClick={() => setEditChannel("linkedin")}
+                  >
+                    [in]
+                  </button>
+                </div>
+              </div>
+              {editChannel === "email" && (
+                <div className={styles.field} style={{ marginBottom: 10 }}>
+                  <label className={styles.label}>Email — used to match their reply</label>
+                  <input
+                    className="input"
+                    type="email"
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    placeholder="name@company.com"
+                  />
+                </div>
+              )}
+              {editChannel === "linkedin" && (
+                <div className={styles.field} style={{ marginBottom: 10 }}>
+                  <label className={styles.label}>LinkedIn URL — used by capture to match</label>
+                  <input
+                    className="input"
+                    value={editLinkedinUrl}
+                    onChange={(e) => setEditLinkedinUrl(e.target.value)}
+                    placeholder="https://www.linkedin.com/in/…"
+                  />
+                </div>
+              )}
+              <div className={styles.field} style={{ marginBottom: 14 }}>
+                <label className={styles.label}>Hook — why you&apos;re reaching out</label>
+                <input className="input" value={editHook} onChange={(e) => setEditHook(e.target.value)} />
+              </div>
+              <div className={styles.actionRow} style={{ justifyContent: "flex-end", gap: 8 }}>
+                <button className="btn" onClick={() => setIsEditingDetails(false)}>
+                  cancel
+                </button>
+                <button className="btn btn--primary" disabled={editBusy} onClick={saveDetails}>
+                  {editBusy ? "saving…" : "save changes"}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className={styles.digestMeta}>
             <p className="eyebrow" style={{ marginBottom: 0, display: "flex", alignItems: "center", gap: 6 }}>
