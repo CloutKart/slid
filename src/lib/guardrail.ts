@@ -105,6 +105,8 @@ export const SPAM_TRIGGERS = [
 const SHORTENERS = /\b(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly|is\.gd|buff\.ly|rebrand\.ly|cutt\.ly|shorturl\.at)\b/i;
 
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
+const ZERO_WIDTH = /[\u200B-\u200D\uFEFF]/g;
+const BARE_IP_URL = /^https?:\/\/(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:\/|$)/i;
 
 /** Words in caps that aren't ordinary acronyms (NDA, SEO, B2B, CEO). */
 const SHOUTED = /\b[A-Z]{4,}\b/g;
@@ -139,21 +141,49 @@ export function checkSpamRisk(input: SpamRiskInput): SpamRisk {
   const reasons: string[] = [];
   let score = 0;
 
-  const lower = `${subject}\n${body}`.toLowerCase();
+  const copy = `${subject}\n${body}`;
+  const lower = copy.toLowerCase();
   const triggers = SPAM_TRIGGERS.filter((t) => lower.includes(t));
   if (triggers.length) {
     score += triggers.length;
     reasons.push(`spam-filter phrase${triggers.length > 1 ? "s" : ""}: ${triggers.slice(0, 3).join(", ")}`);
   }
 
-  const links = body.match(URL_RE) ?? [];
+  // A URL in the subject is just as suspicious to a receiving filter as one
+  // in the body. Clean punctuation from the end before comparing destinations:
+  // `https://example.com.` and `https://example.com` are the same link.
+  const links = copy.match(URL_RE)?.map((link) => link.replace(/[.,!?;:]+$/, "")) ?? [];
   if (links.length > 2) {
     score += links.length - 2;
     reasons.push(`${links.length} links — cold email does better with one`);
   }
-  if (SHORTENERS.test(body)) {
+  if (SHORTENERS.test(copy)) {
     score += 2;
     reasons.push("shortened link (bit.ly etc) — hides the destination, filters treat it as evasion");
+  }
+  if (links.some((link) => BARE_IP_URL.test(link))) {
+    score += 2;
+    reasons.push("link uses a raw IP address — a common phishing signal");
+  }
+
+  const domains = new Set<string>();
+  for (const link of links) {
+    try {
+      domains.add(new URL(link).hostname.toLowerCase());
+    } catch {
+      // URL_RE is intentionally permissive while a draft is being typed. An
+      // unfinished URL should not turn the whole checker into an error.
+    }
+  }
+  if (isFirstTouch && domains.size > 1) {
+    score += domains.size - 1;
+    reasons.push(`${domains.size} link destinations — keep a first email focused on one site`);
+  }
+
+  const hiddenChars = copy.match(ZERO_WIDTH) ?? [];
+  if (hiddenChars.length) {
+    score += 3;
+    reasons.push("hidden zero-width characters — filters may treat this as content evasion");
   }
 
   // Strip Markdown emphasis first, or **BOLD** headings read as shouting.
@@ -162,7 +192,7 @@ export function checkSpamRisk(input: SpamRiskInput): SpamRisk {
     score += shouted.length;
     reasons.push(`SHOUTED word${shouted.length > 1 ? "s" : ""}: ${shouted.slice(0, 3).join(", ")}`);
   }
-  if (/[!?]{2,}/.test(`${subject} ${body}`)) {
+  if (/[!?]{2,}/.test(copy)) {
     score += 1;
     reasons.push("repeated !! or ?? reads as hype");
   }

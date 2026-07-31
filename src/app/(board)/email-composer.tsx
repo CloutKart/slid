@@ -495,7 +495,7 @@ export default function EmailComposer({
                 className={risk.level === "risky" ? styles.chipAccent : styles.chip}
                 title={risk.reasons.join("; ")}
               >
-                {risk.level === "risky" ? "spam risk high" : "spam risk"} — {risk.reasons[0]}
+                spam risk {risk.level === "risky" ? "high" : "medium"} — {risk.reasons[0]}
               </span>
             );
           })()}

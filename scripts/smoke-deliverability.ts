@@ -144,6 +144,26 @@ async function main() {
     checkSpamRisk({ body: "a https://a.co b https://b.co c https://c.co d https://d.co" }).reasons.some((r) => r.includes("links")),
   );
   check(
+    "links in the subject are counted",
+    checkSpamRisk({ subject: "Read https://a.co https://b.co https://c.co", body: "Hi Lucas" }).reasons.some((r) => r.includes("links")),
+  );
+  check(
+    "multiple destinations on a first touch are caught",
+    checkSpamRisk({ body: "See https://studio.co and https://calendar.co", isFirstTouch: true }).reasons.some((r) => r.includes("destinations")),
+  );
+  check(
+    "multiple destinations on a reply are not penalised",
+    !checkSpamRisk({ body: "See https://studio.co and https://calendar.co", isFirstTouch: false }).reasons.some((r) => r.includes("destinations")),
+  );
+  check(
+    "raw IP links are caught",
+    checkSpamRisk({ body: "Open http://192.0.2.1/offer" }).reasons.some((r) => r.includes("raw IP")),
+  );
+  check(
+    "hidden zero-width characters are caught",
+    checkSpamRisk({ body: "normal\u200B copy" }).reasons.some((r) => r.includes("zero-width")),
+  );
+  check(
     "faked Re: on a first email is caught",
     checkSpamRisk({ subject: "Re: our chat", body: "hello there", isFirstTouch: true }).reasons.some((r) => r.includes("Re:")),
   );
