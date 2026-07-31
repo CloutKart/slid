@@ -485,3 +485,30 @@ ALTER TABLE email_account ADD COLUMN IF NOT EXISTS daily_send_plateau int;
 ALTER TABLE contact ADD COLUMN IF NOT EXISTS email_status text NOT NULL DEFAULT 'ok'
   CHECK (email_status IN ('ok', 'soft_bounce', 'hard_bounce'));
 ALTER TABLE contact ADD COLUMN IF NOT EXISTS bounced_at timestamptz;
+
+--   journal_event.bounce_kind : the outcome of an individual delivery report.
+--     Keep this on the immutable journal row rather than deriving it from
+--     contact.email_status: one address can hard-bounce more than once, while
+--     the contact only retains its current list-hygiene state.
+ALTER TABLE journal_event ADD COLUMN IF NOT EXISTS bounce_kind text
+  CHECK (bounce_kind IN ('hard', 'soft'));
+
+-- Bounces logged before bounce_kind existed already have a stable, Gmail-only
+-- delivery-note label. Preserve those events when this migration first runs;
+-- new writes below use the structured column directly.
+UPDATE journal_event
+SET bounce_kind = 'hard'
+WHERE bounce_kind IS NULL
+  AND kind = 'note'
+  AND via = 'gmail'
+  AND body LIKE 'Delivery failed permanently%';
+
+UPDATE journal_event
+SET bounce_kind = 'soft'
+WHERE bounce_kind IS NULL
+  AND kind = 'note'
+  AND via = 'gmail'
+  AND body LIKE 'Delivery delayed%';
+
+CREATE INDEX IF NOT EXISTS journal_hard_bounce_idx
+  ON journal_event (owner_id, occurred_at) WHERE bounce_kind = 'hard';

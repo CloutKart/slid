@@ -337,9 +337,10 @@ Instantly's volume anyway, so gating its own small share would be theatre.
   a warning rather than a pass, since monitor-only still delivers spoofed mail.
 - **Warmup ramp** — a conservative daily ceiling by age of the domain
   (10 → 20 → 35 → 50 → 75 → plateau), against a rolling 24-hour count of
-  everything sent through the mailbox. Rolling rather than calendar-day, which
-  closes the send-30-at-23:59-and-30-more-at-00:01 hole and sidesteps
-  local-vs-UTC boundary bugs.
+  everything sent through the mailbox. The Stats view lets the mailbox owner
+  record the start date and steady-state ceiling. Rolling rather than
+  calendar-day closes the send-30-at-23:59-and-30-more-at-00:01 hole and
+  sidesteps local-vs-UTC boundary bugs.
 - **Spam-risk checker** — a second, separate chip beside the existing
   "reads specific ✓": trigger phrases, shouting, link count, URL shorteners,
   attachments on a first touch, and a faked `Re:` subject. Tuned so a genuinely
@@ -353,9 +354,11 @@ Instantly's volume anyway, so gating its own small share would be theatre.
   addresses is what turns a bounce problem into a reputation problem. Bounces
   deliberately don't bump `last_activity_at` — a failure isn't engagement, and
   letting it reset the follow-up clock would hide the dead card.
-- **Stats panel** — 24h volume vs. ceiling, warmup day, 30-day bounce rate, and
-  the three DNS records, shown above the pipeline numbers on the grounds that if
-  the domain is unhealthy none of those numbers are going to improve.
+- **Stats panel** — 24h volume vs. ceiling, editable warmup settings, an
+  event-based 30-day hard-bounce rate, Gmail capture/watch health, and the
+  three DNS records. DNS results show when they were checked and can be
+  refreshed explicitly. These appear above the pipeline numbers because if the
+  domain is unhealthy none of those numbers are going to improve.
 
 ## 10. Analytics
 

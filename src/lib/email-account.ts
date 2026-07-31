@@ -115,15 +115,17 @@ export async function sentLast24h(id: Identity): Promise<number> {
   });
 }
 
-/** Hard-bounced contacts vs. emails sent, for the bounce rate. Both scoped to
- *  the same 30-day window so the ratio is meaningful. */
+/** Hard-bounce events vs. emails sent, for the bounce rate. Both scoped to the
+ *  same 30-day window so the ratio is meaningful. Do not derive this from
+ *  contact.email_status: that is a current list-hygiene state, so it loses
+ *  repeat hard-bounce events for the same address. */
 export async function bounceStats(id: Identity): Promise<{ bounced: number; sent: number }> {
   return withUser(id, async (client) => {
     const res = await client.query<{ bounced: number; sent: number }>(
       `SELECT
-         (SELECT count(*)::int FROM contact
-           WHERE owner_id = $1 AND email_status = 'hard_bounce'
-             AND bounced_at >= now() - interval '30 days') AS bounced,
+         (SELECT count(*)::int FROM journal_event
+           WHERE owner_id = $1 AND bounce_kind = 'hard'
+             AND occurred_at >= now() - interval '30 days') AS bounced,
          (SELECT count(*)::int FROM journal_event
            WHERE owner_id = $1 AND kind = 'sent' AND via = 'gmail'
              AND occurred_at >= now() - interval '30 days') AS sent`,
@@ -370,11 +372,11 @@ export async function applyBounce(
     const label = b.kind === "hard" ? "Delivery failed permanently" : "Delivery delayed";
     const body = [label, b.status ? `(${b.status})` : null, b.diagnostic].filter(Boolean).join(" ");
     const inserted = await client.query(
-      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id, via)
-       VALUES ($1, $2, 'note', $3, $4, 'gmail')
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id, via, bounce_kind)
+       VALUES ($1, $2, 'note', $3, $4, 'gmail', $5)
        ON CONFLICT (owner_id, external_id) DO NOTHING
        RETURNING id`,
-      [contactId, ownerId, body, b.messageId],
+      [contactId, ownerId, body, b.messageId, b.kind],
     );
     if (inserted.rowCount === 0) return { matched: true, duplicate: true, contactId };
 

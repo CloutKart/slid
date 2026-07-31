@@ -18,6 +18,20 @@ import type { Identity } from "@/lib/db";
 //
 // Everything returned is ADVISORY. Nothing in the app blocks a send on it.
 
+const getSchema = z.object({
+  // DNS is cached for an hour in lib/dns-auth. Require an explicit, narrow
+  // opt-in before doing a new lookup so normal stats-page visits stay cheap.
+  refresh: z.literal("1").optional(),
+}).strict();
+
+type CaptureStatus = "active" | "expired" | "not_enabled";
+
+function captureStatus(watchExpiration: string | null): CaptureStatus {
+  if (!watchExpiration) return "not_enabled";
+  const expiresAt = Date.parse(watchExpiration);
+  return Number.isFinite(expiresAt) && expiresAt > Date.now() ? "active" : "expired";
+}
+
 function fail(err: unknown): NextResponse {
   if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid" }, { status: 400 });
@@ -25,10 +39,11 @@ function fail(err: unknown): NextResponse {
   return NextResponse.json({ error: "server_error" }, { status: 500 });
 }
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
     const id: Identity = { userId: session.userId, role: session.role };
+    const query = getSchema.parse(Object.fromEntries(new URL(req.url).searchParams));
 
     const account = await getEmailAccount(id);
     if (!account?.email) {
@@ -48,7 +63,7 @@ export async function GET(): Promise<NextResponse> {
     // DNS is a network call and the slowest part; a failure here must not take
     // the whole panel down, since the volume numbers are useful on their own.
     const domain = account.email.slice(account.email.lastIndexOf("@") + 1);
-    const auth = await checkDomainAuth(domain).catch((err) => {
+    const auth = await checkDomainAuth(domain, "google", { bypassCache: query.refresh === "1" }).catch((err) => {
       console.error("dns auth check failed:", err);
       return null;
     });
@@ -58,6 +73,12 @@ export async function GET(): Promise<NextResponse> {
       mailbox: account.email,
       domain,
       auth,
+      // Sent-mail volume and bounce capture depend on the Gmail watch. Make a
+      // stale or missing watch visible next to those otherwise healthy stats.
+      capture: {
+        status: captureStatus(account.watchExpiration),
+        expiration: account.watchExpiration,
+      },
       warmup: {
         startedAt: warmup.warmupStartedAt,
         plateau,

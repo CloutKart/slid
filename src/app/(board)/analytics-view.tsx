@@ -27,12 +27,14 @@ function Kpi({ label, value, sub, accent }: { label: string; value: string; sub?
 }
 
 type AuthCheckView = { status: "pass" | "warn" | "fail"; record: string | null; problem: string; advice: string };
+type CaptureHealth = { status: "active" | "expired" | "not_enabled"; expiration: string | null };
 type Deliverability = {
   connected: boolean;
   mailbox?: string;
   domain?: string;
-  auth?: { spf: AuthCheckView; dkim: AuthCheckView; dmarc: AuthCheckView } | null;
-  warmup?: { label: string; cap: number; startedAt: string | null; day: number | null };
+  auth?: { spf: AuthCheckView; dkim: AuthCheckView; dmarc: AuthCheckView; checkedAt?: string | null } | null;
+  capture?: CaptureHealth;
+  warmup?: { label: string; cap: number; plateau?: number; startedAt: string | null; day: number | null };
   volume?: { level: "ok" | "near" | "over"; sent: number; cap: number; label: string };
   bounces?: { bounced: number; sent: number; rate: number; level: "ok" | "near" | "over" };
 };
@@ -45,6 +47,20 @@ const STATUS_COLOR: Record<string, string> = {
   near: "var(--stage-contacted)",
   over: "var(--accent)",
 };
+
+function dateInputValue(value: string | null | undefined): string {
+  return value && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : "";
+}
+
+function readableTime(value: string | null | undefined): string | null {
+  if (!value || Number.isNaN(new Date(value).getTime())) return null;
+  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+async function getDeliverability(refresh = false): Promise<Deliverability | null> {
+  const res = await fetch(refresh ? "/api/deliverability?refresh=1" : "/api/deliverability");
+  return res.ok ? (res.json() as Promise<Deliverability>) : null;
+}
 
 /** One authentication record: what it is, whether it's right, and — when it
  *  isn't — the literal record to publish. An error that tells you what to paste
@@ -73,17 +89,54 @@ function AuthRow({ label, check, hint }: { label: string; check: AuthCheckView; 
   );
 }
 
+function CaptureRow({ capture }: { capture?: CaptureHealth }) {
+  const status = capture?.status ?? "not_enabled";
+  const expiration = readableTime(capture?.expiration);
+  const active = status === "active";
+  const copy = active
+    ? `Gmail capture is live${expiration ? ` · watch ends ${expiration}` : ""}`
+    : status === "expired"
+      ? `Gmail watch expired${expiration ? ` ${expiration}` : ""} · sent and reply counts may be stale`
+      : capture
+        ? "Gmail watch is not enabled · sent and reply counts may be incomplete"
+        : "Gmail watch status is unavailable";
+
+  return (
+    <div className={styles.statRow} style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
+      <span style={{ width: 60, fontSize: 12, color: "var(--fg-dim)" }}>capture</span>
+      <span
+        style={{ width: 76, fontSize: 12, fontWeight: 600, color: active ? STATUS_COLOR.ok : STATUS_COLOR.near }}
+      >
+        {active ? "active" : status === "expired" ? "expired" : "off"}
+      </span>
+      <span style={{ flex: 1, minWidth: 200, fontSize: 12, color: "var(--fg-dim)" }}>{copy}</span>
+    </div>
+  );
+}
+
 export default function AnalyticsView({ owner }: { owner: string }) {
   const [a, setA] = useState<Analytics | null>(null);
   const [d, setD] = useState<Deliverability | null>(null);
+  const [warmupStartedAt, setWarmupStartedAt] = useState("");
+  const [plateau, setPlateau] = useState("");
+  const [warmupState, setWarmupState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [refreshing, setRefreshing] = useState(false);
+
+  function syncWarmupFields(deliverability: Deliverability) {
+    setWarmupStartedAt(dateInputValue(deliverability.warmup?.startedAt));
+    setPlateau(deliverability.warmup?.plateau != null ? String(deliverability.warmup.plateau) : "");
+  }
 
   // Own-mailbox only — the route has no `owner` parameter, since email_account
   // is own-only at the RLS level with no founder or org-peer override.
   useEffect(() => {
     let active = true;
-    fetch("/api/deliverability")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((x) => active && x && setD(x))
+    getDeliverability()
+      .then((x) => {
+        if (!active || !x) return;
+        setD(x);
+        syncWarmupFields(x);
+      })
       .catch(() => {});
     return () => {
       active = false;
@@ -100,6 +153,49 @@ export default function AnalyticsView({ owner }: { owner: string }) {
     };
   }, [owner]);
 
+  async function refreshDeliverability() {
+    setRefreshing(true);
+    try {
+      const next = await getDeliverability(true);
+      if (next) setD(next);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function saveWarmup(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const parsedPlateau = plateau.trim() === "" ? null : Number(plateau);
+    const start = warmupStartedAt ? new Date(`${warmupStartedAt}T00:00:00.000Z`) : null;
+
+    if (
+      (start && Number.isNaN(start.getTime())) ||
+      (parsedPlateau !== null && (!Number.isInteger(parsedPlateau) || parsedPlateau < 1 || parsedPlateau > 2000))
+    ) {
+      setWarmupState("error");
+      return;
+    }
+
+    setWarmupState("saving");
+    try {
+      const res = await fetch("/api/deliverability", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ warmupStartedAt: start?.toISOString() ?? null, plateau: parsedPlateau }),
+      });
+      if (!res.ok) throw new Error("Could not save warmup settings");
+
+      const next = await getDeliverability();
+      if (next) {
+        setD(next);
+        syncWarmupFields(next);
+      }
+      setWarmupState("saved");
+    } catch {
+      setWarmupState("error");
+    }
+  }
+
   if (!a) return <div className={styles.stats}><div className={styles.todayEmpty}>loading analytics…</div></div>;
 
   const reached = a.byChannel.reduce((s, c) => s + c.reached, 0);
@@ -115,9 +211,19 @@ export default function AnalyticsView({ owner }: { owner: string }) {
           pipeline numbers below are going to improve. */}
       {d?.connected && (
         <div className={styles.statsSection} style={{ marginBottom: 18 }}>
-          <p className="eyebrow" style={{ marginBottom: 8 }}>
-            deliverability · {d.domain}
-          </p>
+          <div className={styles.deliverabilityHeader}>
+            <p className="eyebrow">
+              deliverability · {d.domain}
+            </p>
+            <button
+              className={`btn ${styles.deliverabilityRefresh}`}
+              type="button"
+              onClick={() => void refreshDeliverability()}
+              disabled={refreshing}
+            >
+              {refreshing ? "refreshing…" : "refresh"}
+            </button>
+          </div>
 
           <div className={styles.kpiGrid} style={{ marginBottom: 10 }}>
             <Kpi
@@ -151,14 +257,76 @@ export default function AnalyticsView({ owner }: { owner: string }) {
             </div>
           )}
 
-          {d.auth ? (
-            <div className={styles.statTable}>
-              <AuthRow label="SPF" check={d.auth.spf} hint="who may send as this domain" />
-              <AuthRow label="DKIM" check={d.auth.dkim} hint="outgoing mail is signed" />
-              <AuthRow label="DMARC" check={d.auth.dmarc} hint="what receivers do when checks fail" />
+          <form className={styles.warmupForm} onSubmit={(e) => void saveWarmup(e)}>
+            <div className={styles.warmupFormHead}>
+              <span className="eyebrow">sending settings</span>
+              <span className={styles.warmupFormHint}>leave blank to reset</span>
             </div>
+            <div className={styles.warmupControls}>
+              <label className={styles.warmupField}>
+                <span>warmup started</span>
+                <input
+                  className={styles.warmupInput}
+                  type="date"
+                  value={warmupStartedAt}
+                  onChange={(e) => {
+                    setWarmupStartedAt(e.target.value);
+                    setWarmupState("idle");
+                  }}
+                />
+              </label>
+              <label className={styles.warmupField}>
+                <span>daily ceiling</span>
+                <input
+                  className={styles.warmupInput}
+                  type="number"
+                  min="1"
+                  max="2000"
+                  inputMode="numeric"
+                  value={plateau}
+                  onChange={(e) => {
+                    setPlateau(e.target.value);
+                    setWarmupState("idle");
+                  }}
+                />
+              </label>
+              <button className="btn btn--primary" type="submit" disabled={warmupState === "saving"}>
+                {warmupState === "saving" ? "saving…" : "save"}
+              </button>
+              <span
+                className={styles.warmupSaveState}
+                aria-live="polite"
+                style={{ color: warmupState === "error" ? "var(--accent)" : undefined }}
+              >
+                {warmupState === "saved"
+                  ? "saved"
+                  : warmupState === "error"
+                    ? "use a valid date and ceiling from 1–2000"
+                    : ""}
+              </span>
+            </div>
+          </form>
+
+          {d.auth ? (
+            <>
+              <div className={styles.dnsCheckedAt}>
+                DNS checked {readableTime(d.auth.checkedAt) ?? "time unavailable"}
+              </div>
+              <div className={styles.statTable}>
+                <CaptureRow capture={d.capture} />
+                <AuthRow label="SPF" check={d.auth.spf} hint="who may send as this domain" />
+                <AuthRow label="DKIM" check={d.auth.dkim} hint="outgoing mail is signed" />
+                <AuthRow label="DMARC" check={d.auth.dmarc} hint="what receivers do when checks fail" />
+              </div>
+            </>
           ) : (
-            <div className={styles.cardMeta}>couldn&apos;t read DNS records just now</div>
+            <>
+              <div className={styles.dnsCheckedAt}>DNS check time unavailable</div>
+              <div className={styles.statTable}>
+                <CaptureRow capture={d.capture} />
+              </div>
+              <div className={styles.cardMeta} style={{ marginTop: 8 }}>couldn&apos;t read DNS records just now</div>
+            </>
           )}
         </div>
       )}

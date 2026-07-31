@@ -237,6 +237,7 @@ async function main() {
     check("counts only gmail sends inside the window", after - before === 2);
 
     console.log("DB: bounce application:");
+    const beforeBounces = await bounceStats(ALICE_IDN);
     const bounced = await addContact(ALICE, {
       name: "Bounce Test", channel: "email", email: `bounce${uniq}@x.test`,
       company: null, role_title: null, hook: null,
@@ -256,13 +257,20 @@ async function main() {
     check("the same bounce report is deduped", r2.duplicate === true);
 
     const r3 = await applyBounce(ALICE_ID, {
+      recipient: `bounce${uniq}@x.test`, kind: "hard", status: "5.1.1",
+      diagnostic: "does not exist", messageId: `b-second-${uniq}`,
+    });
+    check("a distinct hard-bounce report for the same address is recorded", r3.matched && !r3.duplicate);
+
+    const r4 = await applyBounce(ALICE_ID, {
       recipient: `nobody-here-${uniq}@x.test`, kind: "hard", status: "5.1.1",
       diagnostic: null, messageId: `b-none-${uniq}`,
     });
-    check("a bounce for an unknown address matches nothing", r3.matched === false);
+    check("a bounce for an unknown address matches nothing", r4.matched === false);
 
     const stats = await bounceStats(ALICE_IDN);
-    check("bounce stats report both numbers", stats.bounced >= 1 && stats.sent >= 2);
+    check("bounce stats count hard-bounce events, not unique contacts", stats.bounced - beforeBounces.bounced === 2);
+    check("bounce stats report sent volume", stats.sent >= 2);
   }
 
   console.log(failures === 0 ? "\n✓ deliverability smoke passed" : `\n✗ ${failures} check(s) failed`);

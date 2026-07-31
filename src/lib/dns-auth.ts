@@ -193,10 +193,20 @@ async function txt(name: string): Promise<string[][]> {
 const CACHE_MS = 60 * 60 * 1000;
 const cache = new Map<string, { at: number; value: DomainAuth }>();
 
-export async function checkDomainAuth(domain: string, selector = "google"): Promise<DomainAuth> {
+export type CheckDomainAuthOptions = {
+  /** Ignore a cached result and ask DNS again. The fresh result still replaces
+   *  the cache, so the next ordinary read benefits from the refresh. */
+  bypassCache?: boolean;
+};
+
+export async function checkDomainAuth(
+  domain: string,
+  selector = "google",
+  options: CheckDomainAuthOptions = {},
+): Promise<DomainAuth> {
   const key = `${domain}|${selector}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  if (!options.bypassCache && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
 
   const [spfTxt, dkimTxt, dmarcTxt] = await Promise.all([
     txt(domain),
