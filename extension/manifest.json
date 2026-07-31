@@ -15,5 +15,6 @@
     }
   ],
   "options_page": "options.html",
-  "action": { "default_title": "slid capture" }
+  "icons": { "128": "icon.png" },
+  "action": { "default_icon": "icon.png", "default_title": "slid capture" }
 }

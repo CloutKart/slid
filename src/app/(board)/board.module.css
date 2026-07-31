@@ -18,6 +18,18 @@
 }
 .brand {
   display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.logo {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+.brandText {
+  display: flex;
   flex-direction: column;
   line-height: 1.1;
 }

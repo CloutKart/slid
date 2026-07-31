@@ -506,10 +506,13 @@ export default function Board({
     <div className={styles.shell}>
       <header className={styles.header}>
         <div className={styles.brand}>
-          <span className={styles.wordmark}>slid</span>
-          <span className="eyebrow">
-            {canWrite ? (session.orgLabel ?? "your board") : `${viewOwnerName}'s board`}
-          </span>
+          <img src="/logo.png" alt="slid logo" className={styles.logo} />
+          <div className={styles.brandText}>
+            <span className={styles.wordmark}>slid</span>
+            <span className="eyebrow">
+              {canWrite ? (session.orgLabel ?? "your board") : `${viewOwnerName}'s board`}
+            </span>
+          </div>
         </div>
 
         <div className={styles.viewToggle}>
