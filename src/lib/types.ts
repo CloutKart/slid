@@ -192,6 +192,7 @@ export type LeadContext = {
   awaitingReply: boolean; // we sent, they haven't answered → a follow-up, not a reply
   // --- the sender ---
   senderName: string;
+  senderOrg?: string | null;
   signoff: string | null;
   voiceSamples: string | null;
 };

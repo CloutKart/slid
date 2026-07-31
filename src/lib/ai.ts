@@ -194,7 +194,8 @@ function leadHeader(ctx: LeadContext): string {
 
 /** The sender's own voice — the strongest signal that a human wrote this. */
 function voiceBlock(ctx: LeadContext): string {
-  const parts: string[] = [`You are writing AS ${ctx.senderName || "the sender"}.`];
+  const senderOrg = ctx.senderOrg ? ctx.senderOrg : "our company";
+  const parts: string[] = [`You are writing AS ${ctx.senderName || "the sender"} from ${senderOrg}.`];
   if (ctx.voiceSamples?.trim()) {
     parts.push(
       `Emails THEY have actually written — mirror this register, sentence length and phrasing (do not copy the content):\n${ctx.voiceSamples.trim()}`,
@@ -217,17 +218,18 @@ const GROUNDING =
 // same list `checkTemplated` flags on — so what we forbid in generation and what
 // we detect afterwards can never drift apart.
 const STYLE =
-  "WRITE LIKE A REAL SALESPERSON, NOT A LANGUAGE MODEL. Non-negotiable:\n" +
+  "WRITE LIKE AN ELITE, HIGH-CONVERTING OUTREACH STRATEGIST (peer-to-peer, sharp, direct, zero fluff). Non-negotiable:\n" +
+  "- Format into crisp, short paragraphs (1-2 sentences each) separated by blank lines.\n" +
   "- Get to the point in the first sentence. No preamble, no throat-clearing, no pleasantries about the weather or how they're doing.\n" +
-  "- Use contractions (I'll, we're, don't, it's). Vary sentence length; short sentences are good. A fragment is fine.\n" +
+  "- Use contractions (I'll, we're, don't, it's). Vary sentence length; short sentences build momentum. A fragment is fine.\n" +
   "- Keep it under ~120 words. Shorter is almost always better.\n" +
-  "- Include at least ONE concrete detail lifted from the thread — a number, a date, their company, or something they actually said. If you have no specific detail, say less rather than padding.\n" +
+  "- Include at least ONE concrete detail lifted from the thread — a number, a date, their company, or something specific about their brand/product. If you have no specific detail, say less rather than padding.\n" +
   "- Make exactly ONE ask. Not three options, not a menu.\n" +
   "- Don't summarise their message back to them. They know what they wrote.\n" +
   "- No bullet lists unless you are genuinely listing things. No headers. No bold for emphasis.\n" +
   `- NEVER use these phrases: ${[...CLICHES, ...AI_TELLS, ...SPAM_TRIGGERS].map((c) => `"${c}"`).join(", ")}.\n` +
   "- Never SHOUT in capitals, never use more than one link, never use a link shortener, and never fake a 'Re:' subject. These get mail filtered as spam and damage the sending domain.\n" +
-  "- Never open with 'I hope', 'I wanted to', 'I'm reaching out', or 'Just'.\n" +
+  "- Never open with 'I hope', 'I wanted to', 'I'm reaching out', 'Just', or 'Dear'.\n" +
   "It should be impossible to tell an AI wrote it.";
 
 // ---- Prompt builders (pure, exported for tests) ---------------------------
@@ -288,6 +290,7 @@ export function buildFollowUpPrompt(ctx: LeadContext): Msg[] {
   // yesterday doesn't mean they've "only been quiet a day".
   const gone = ctx.daysSinceOutbound ?? ctx.daysSinceLastTouch;
   const cold = gone >= 10;
+  const orgName = ctx.senderOrg ? ctx.senderOrg : "our team";
   const opener =
     ctx.daysSinceOutbound === null
       ? "You draft the FIRST email to a prospect we haven't contacted yet."
@@ -299,10 +302,12 @@ export function buildFollowUpPrompt(ctx: LeadContext): Msg[] {
         `${opener} The human will tweak it and send it.\n\n` +
         STYLE +
         (ctx.daysSinceOutbound === null
-          ? "\n\nFor a first email specifically:\n" +
-            "- Lead with the reason THEY should care, not who you are. The hook above is why you picked them — make that the first line.\n" +
-            "- Prove you actually looked at them. One specific detail about their company or role, not flattery.\n" +
-            "- Ask for one small, easy thing. Not a 30-minute call with a stranger.\n"
+          ? "\n\nFor a FIRST OUTREACH EMAIL specifically, use this high-converting 4-part structure:\n" +
+            "1. SALUTATION: '[FirstName],' on its own line (e.g. 'Priscilla,'). Never use 'Hi' or 'Dear'.\n" +
+            "2. HOOK & BRAND INSIGHT: Start immediately with a sharp, insightful observation contrasting what the prospect does well with a specific gap or creative/product challenge before the scroll (e.g. 'Every DTC brand claims clean now. Cocokind actually is — but when the creative looks like every other white-background product shot in the category, that difference doesn't land before the scroll.').\n" +
+            "3. POSITIONING & VALUE PROP: State clearly what your company (" + orgName + ") does for brands in their exact category. Use high-contrast positioning: 'At " + orgName + ", we build... The goal isn't [generic outcome] — it's [sharp, precise result].'\n" +
+            "4. ZERO-RISK OFFER: Offer a concrete, high-value, zero-commitment deliverable (e.g. 'We'd like to build 3 free creatives for [Company], zero commitment. If they perform, we talk partnership. The assets are yours either way.').\n" +
+            "5. FRICTIONLESS CTA: Single short line asking for low-pressure confirmation (e.g. 'Worth a 20-minute call this week?').\n"
           : "\n\nFor a follow-up specifically:\n" +
             "- Do NOT just 'bump' or 'check in'. A follow-up with no new information is spam. Give them ONE new, concrete reason to reply: a relevant detail, a specific offer, a deadline, or something you can do for them.\n" +
             "- Reference the last thing that actually happened between you (see the thread), not a generic 'my previous email'.\n" +
@@ -323,6 +328,7 @@ export function buildFollowUpPrompt(ctx: LeadContext): Msg[] {
     },
   ];
 }
+
 
 /** Feed the guardrail's specific complaints back and demand a rewrite. */
 export function buildDeslopPrompt(ctx: LeadContext, drafts: Draft[], reasons: string[]): Msg[] {

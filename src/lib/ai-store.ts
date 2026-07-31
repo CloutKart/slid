@@ -62,12 +62,17 @@ export async function buildLeadContext(
 
     const [voice, sender] = await Promise.all([
       getVoice(contact.owner_id),
-      pool().query<{ name: string | null; email: string }>(`SELECT name, email FROM app_user WHERE id = $1`, [
-        contact.owner_id,
-      ]),
+      pool().query<{ name: string | null; email: string; org: string | null }>(
+        `SELECT name, email, org FROM app_user WHERE id = $1`,
+        [contact.owner_id],
+      ),
     ]);
 
     const days = (Date.now() - new Date(contact.last_activity_at).getTime()) / 86_400_000;
+
+    const rawOrg = sender.rows[0]?.org || (sender.rows[0]?.email ? sender.rows[0].email.split("@")[1] : "");
+    const domainName = rawOrg ? rawOrg.split(".")[0] : "";
+    const senderOrg = domainName ? domainName.charAt(0).toUpperCase() + domainName.slice(1) : null;
 
     return {
       name: contact.name,
@@ -90,6 +95,7 @@ export async function buildLeadContext(
       nextMeetingAt: contact.next_meeting_at,
       awaitingReply,
       senderName: sender.rows[0]?.name ?? sender.rows[0]?.email?.split("@")[0] ?? "",
+      senderOrg,
       signoff: voice.signoff,
       voiceSamples: voice.samples,
     };
