@@ -548,6 +548,13 @@ export default function Board({
               key={c.id}
               className={`${styles.card} ${styles.asideCard}`}
               onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
+              // Edit is how a mis-tagged card gets back into the funnel, so the
+              // menu matters more here than on a pipeline card, not less.
+              onContextMenu={(e) => {
+                if (!canWrite) return;
+                e.preventDefault();
+                setCtxMenu({ x: e.clientX, y: e.clientY, id: c.id });
+              }}
             >
               <div className={styles.cardTop}>
                 <span className="tag tag--email">mail</span>
