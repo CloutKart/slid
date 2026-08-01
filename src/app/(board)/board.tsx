@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
 import { ASIDE_COLUMNS, STAGES, asideColumnFor, isNonPipeline, type AsideColumnKey } from "@/lib/types";
@@ -19,6 +19,9 @@ import { CalendarAgenda, CalendarPicker } from "./calendar-popup";
 import Palette from "./palette";
 import ImportModal from "./import-modal";
 import TemplatesModal from "./templates-modal";
+import StageTabs, { type TabItem } from "./stage-tabs";
+import ActionSheet from "./action-sheet";
+import { useIsMobile, usePressHold } from "./use-mobile";
 import styles from "./board.module.css";
 
 type SessionInfo = {
@@ -203,10 +206,12 @@ export default function Board({
   const [choreoHideId, setChoreoHideId] = useState<string | null>(null);
   const [highlightStage, setHighlightStage] = useState<Stage | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+  const [sheetId, setSheetId] = useState<string | null>(null);
   const [editContact, setEditContact] = useState<Contact | null>(null);
   const choreoSkipFlipRef = useRef<string | null>(null);
 
   const canWrite = viewOwner === session.userId;
+  const isMobile = useIsMobile();
   const now = useNow();
   const notif = buildNotifications(contacts, ownerTasks, now);
   const snoozed = contacts.filter((c) => isSnoozed(c, now));
@@ -510,6 +515,70 @@ export default function Board({
   }
 
   const openContact = contacts.find((c) => c.id === openId) ?? null;
+  const sheetContact = contacts.find((c) => c.id === sheetId) ?? null;
+
+  // What the board actually shows, filtered once. The columns and the mobile
+  // tab counts both read these, so a count can never disagree with the column
+  // it labels. Aside columns ignore the health filter: "dormant" means nothing
+  // for a seed inbox.
+  const pipelineVisible = contacts.filter(
+    (c) =>
+      !isNonPipeline(c.tags) &&
+      !isSnoozed(c, now) &&
+      (!tagFilter || (c.tags ?? []).includes(tagFilter)) &&
+      (!healthFilter || relationshipHealth(c, now) === healthFilter),
+  );
+  const asideVisible = (key: AsideColumnKey) =>
+    contacts.filter(
+      (c) =>
+        asideColumnFor(c.tags) === key &&
+        !isSnoozed(c, now) &&
+        (!tagFilter || (c.tags ?? []).includes(tagFilter)),
+    );
+
+  // Tests first, Personals last — the same order the row renders in.
+  const tabItems: TabItem[] = [
+    { key: "tests", num: ASIDE_COLUMNS[0].num, label: ASIDE_COLUMNS[0].label, count: asideVisible("tests").length },
+    ...STAGES.map((s) => ({
+      key: s,
+      num: STAGE_META[s].num,
+      label: STAGE_META[s].label,
+      count: pipelineVisible.filter((c) => c.stage === s).length,
+    })),
+    {
+      key: "personals",
+      num: ASIDE_COLUMNS[1].num,
+      label: ASIDE_COLUMNS[1].label,
+      count: asideVisible("personals").length,
+    },
+  ];
+
+  // ---- Phone board: column registry, tabs, long-press ----
+
+  // Live element handles for the columns, so the tab strip can scroll one into
+  // view and watch which one the swipe landed on. A Map rather than state: it
+  // changes during commit and nothing renders from it.
+  const columnEls = useRef<Map<string, HTMLElement>>(new Map());
+  const registerColumn = useCallback((key: string, el: HTMLElement | null) => {
+    if (el) columnEls.current.set(key, el);
+    else columnEls.current.delete(key);
+  }, []);
+  const getColumn = useCallback((key: string) => columnEls.current.get(key) ?? null, []);
+
+  /** Long-press → action sheet. One hook for the whole board; the card being
+   *  pressed is recorded on pointerdown, since hooks can't live inside a map. */
+  const pressIdRef = useRef<string | null>(null);
+  const hold = usePressHold(() => {
+    const id = pressIdRef.current;
+    if (id && canWrite) setSheetId(id);
+  });
+  const holdProps = (id: string) => ({
+    ...hold.holdProps,
+    onPointerDown: (e: React.PointerEvent) => {
+      pressIdRef.current = id;
+      hold.holdProps.onPointerDown(e);
+    },
+  });
 
   /**
    * One of the non-pipeline columns, rendered inside the funnel row but set
@@ -523,15 +592,12 @@ export default function Board({
    */
   function renderAside(key: AsideColumnKey, side: "left" | "right") {
     const col = ASIDE_COLUMNS.find((c) => c.key === key)!;
-    const items = contacts.filter(
-      (c) =>
-        asideColumnFor(c.tags) === key &&
-        !isSnoozed(c, now) &&
-        (!tagFilter || (c.tags ?? []).includes(tagFilter)),
-    );
+    const items = asideVisible(key);
     return (
       <section
         key={col.key}
+        data-col={col.key}
+        ref={(el) => registerColumn(col.key, el)}
         className={`${styles.column} ${styles.asideColumn} ${
           side === "left" ? styles.asideLeft : styles.asideRight
         }`}
@@ -547,7 +613,11 @@ export default function Board({
             <article
               key={c.id}
               className={`${styles.card} ${styles.asideCard}`}
-              onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
+              {...holdProps(c.id)}
+              onClick={(e) => {
+                if (hold.shouldSuppressClick()) return;
+                openCard(c.id, e.currentTarget.getBoundingClientRect());
+              }}
               // Edit is how a mis-tagged card gets back into the funnel, so the
               // menu matters more here than on a pipeline card, not less.
               onContextMenu={(e) => {
@@ -629,7 +699,7 @@ export default function Board({
             )}
           {canWrite && gmail?.connected && !gmail.watching && (
             <button className="btn" disabled={gmailBusy} onClick={enableGmail}>
-              {gmailBusy ? "enabling…" : "enable gmail replies"}
+              {gmailBusy ? "enabling…" : isMobile ? "enable replies" : "enable gmail replies"}
             </button>
           )}
 
@@ -726,17 +796,32 @@ export default function Board({
             )}
           </div>
 
-          <button className="btn" onClick={() => setShowAgenda(true)} title="Meetings calendar">
+          {/* Both move into the ··· menu on a phone — see below. The header only
+              has room for what you reach for constantly. */}
+          <button
+            className={`btn ${styles.hideOnMobile}`}
+            onClick={() => setShowAgenda(true)}
+            title="Meetings calendar"
+          >
             calendar
           </button>
 
-          <button className="btn" onClick={() => setShowPalette(true)} title="Search (⌘K)">
+          <button
+            className={`btn ${styles.hideOnMobile}`}
+            onClick={() => setShowPalette(true)}
+            title="Search (⌘K)"
+          >
             search ⌘K
           </button>
 
           {canWrite && (
-            <button className="btn btn--primary" onClick={() => setShowAdd(true)}>
-              + outreach
+            <button
+              className="btn btn--primary"
+              onClick={() => setShowAdd(true)}
+              aria-label="Add outreach"
+              title="Add outreach"
+            >
+              {isMobile ? "+" : "+ outreach"}
             </button>
           )}
 
@@ -756,6 +841,31 @@ export default function Board({
                   <div className={styles.menuStatus}>
                     gmail live ✓{gmail.email ? ` · ${gmail.email}` : ""}
                   </div>
+                )}
+                {/* On a phone these two are hidden from the header; they live
+                    here instead rather than being lost. The menu only ever
+                    opens on a tap, long after `isMobile` has resolved. */}
+                {isMobile && (
+                  <>
+                    <button
+                      className={styles.menuItem}
+                      onClick={() => {
+                        setShowPalette(true);
+                        setShowMore(false);
+                      }}
+                    >
+                      search
+                    </button>
+                    <button
+                      className={styles.menuItem}
+                      onClick={() => {
+                        setShowAgenda(true);
+                        setShowMore(false);
+                      }}
+                    >
+                      calendar
+                    </button>
+                  </>
                 )}
                 {canWrite && (
                   <button
@@ -858,23 +968,23 @@ export default function Board({
             </button>
           ))}
         </div>
+        {/* Hidden above the breakpoint by CSS rather than by `isMobile`: the
+            hook resolves after hydration, and a strip that pops in on first
+            paint would shove the board down under the user's thumb. */}
+        <StageTabs items={tabItems} getColumn={getColumn} />
         <div className={styles.board} ref={boardRef}>
           {renderAside("tests", "left")}
           {STAGES.map((stage) => {
             const meta = STAGE_META[stage];
-            const items = contacts.filter(
-              (c) =>
-                c.stage === stage &&
-                // Seeds, warmup and internal mail have their own row below —
-                // each card appears exactly once, and the funnel stays a funnel.
-                !isNonPipeline(c.tags) &&
-                !isSnoozed(c, now) &&
-                (!tagFilter || (c.tags ?? []).includes(tagFilter)) &&
-                (!healthFilter || relationshipHealth(c, now) === healthFilter),
-            );
+            // Seeds, warmup and internal mail are excluded upstream in
+            // `pipelineVisible` — each card appears exactly once, and the
+            // funnel stays a funnel.
+            const items = pipelineVisible.filter((c) => c.stage === stage);
           return (
             <section
               key={stage}
+              data-col={stage}
+              ref={(el) => registerColumn(stage, el)}
               className={`${styles.column} ${overStage === stage ? styles.columnOver : ""} ${
                 highlightStage === stage ? styles.columnHighlight : ""
               }`}
@@ -907,7 +1017,13 @@ export default function Board({
                       setDraggingId(null);
                       setOverStage(null);
                     }}
-                    onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
+                    {...holdProps(c.id)}
+                    onClick={(e) => {
+                      // A long-press already opened the sheet; the click it
+                      // trails must not also open the card behind it.
+                      if (hold.shouldSuppressClick()) return;
+                      openCard(c.id, e.currentTarget.getBoundingClientRect());
+                    }}
                     onContextMenu={(e) => {
                       if (!canWrite) return;
                       e.preventDefault();
@@ -1095,6 +1211,20 @@ export default function Board({
           }}
           onDelete={() => { setCtxMenu(null); deleteCard(ctxMenu.id); }}
           onClose={() => setCtxMenu(null)}
+        />
+      )}
+
+      {sheetContact && (
+        <ActionSheet
+          contact={sheetContact}
+          stageLabels={STAGE_META}
+          snoozePresets={snoozePresets()}
+          onMove={(stage) => moveStage(sheetContact.id, stage)}
+          onEdit={() => setEditContact(sheetContact)}
+          onSnooze={(until) => snooze(sheetContact.id, until)}
+          onUnsnooze={() => unsnooze(sheetContact.id)}
+          onDelete={() => deleteCard(sheetContact.id)}
+          onClose={() => setSheetId(null)}
         />
       )}
 
@@ -1296,9 +1426,20 @@ function CardExpand({
   const cardRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const reduceMotion = usePrefersReducedMotion();
+  const isMobile = useIsMobile();
   useLayoutEffect(() => {
     const el = cardRef.current;
     if (!el || reduceMotion) return;
+    // On a phone the card fills the screen, so growing it from a tile is a
+    // distorted stretch rather than a grow. It rises from the bottom instead,
+    // matching the action sheet.
+    if (isMobile) {
+      el.animate([{ transform: "translateY(100%)" }, { transform: "none" }], {
+        duration: 220,
+        easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+      });
+      return;
+    }
     const target = el.getBoundingClientRect();
     const from = originRect
       ? {
@@ -1313,7 +1454,7 @@ function CardExpand({
       duration: originRect ? 260 : 150,
       easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
     });
-  }, [originRect, reduceMotion]);
+  }, [originRect, reduceMotion, isMobile]);
 
   /** Accept stage → suggestion pulse → board update → reverse-FLIP → toast → done. */
   async function handleAcceptStage(stage: Stage) {
@@ -1361,7 +1502,19 @@ function CardExpand({
 
     const anims: Promise<unknown>[] = [];
 
-    if (targetRect) {
+    if (isMobile) {
+      // Mirror of the open: it falls back the way it rose, since shrinking a
+      // full-screen sheet into a tile off-screen reads as a glitch.
+      anims.push(
+        el
+          .animate([{ transform: "none" }, { transform: "translateY(100%)" }], {
+            duration: 240,
+            easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+            fill: "forwards",
+          })
+          .finished,
+      );
+    } else if (targetRect) {
       const dx = targetRect.left + targetRect.width / 2 - (current.left + current.width / 2);
       const dy = targetRect.top + targetRect.height / 2 - (current.top + current.height / 2);
       const sx = targetRect.width / current.width;

@@ -79,7 +79,14 @@ html, body {
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  /* Pull-to-refresh would otherwise swallow a downward swipe that starts on the
+     board, and reload the page mid-gesture. */
+  overscroll-behavior-y: none;
 }
+
+/* The grey flash Android paints over any tapped element; the app has its own
+   press states and the flash reads as a rendering fault. */
+* { -webkit-tap-highlight-color: transparent; }
 
 /* Faint grain overlay */
 body::after {
@@ -96,6 +103,22 @@ button, input, select, textarea {
   font-family: inherit;
   font-size: inherit;
   color: inherit;
+}
+
+/* ---- Touch platforms ----
+   iOS Safari force-zooms the page whenever a focused control is under 16px, and
+   never zooms back — the layout is simply stranded. Everything here inherits the
+   14px body size, so on a phone every field would do it.
+
+   Position matters: this must follow the `font-size: inherit` rule above, which
+   has the same specificity and would otherwise win on source order. */
+@media (hover: none) {
+  input,
+  textarea,
+  select,
+  .input {
+    font-size: 16px;
+  }
 }
 
 a { color: inherit; text-decoration: none; }

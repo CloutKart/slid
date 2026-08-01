@@ -1445,6 +1445,10 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
    hovered, no drop target and no timeline rail. */
 .asideColumn {
   flex: 0 0 244px;
+  /* A flex item's min-width is `auto`, so one long unbroken address in a card
+     was widening the whole column past its basis. These are fixed-width by
+     design; the address wraps instead (see .asideCard .cardMeta). */
+  min-width: 0;
   background: transparent;
   border-color: var(--border-soft);
   opacity: 0.72;
@@ -1495,4 +1499,269 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   cursor: pointer;
   padding: 8px 10px;
 }
+/* Seed addresses are long and have nothing to break on. */
+.asideCard .cardMeta { overflow-wrap: anywhere; }
 .asideCard:hover { border-color: var(--fg-faint); }
+
+/* ==========================================================================
+   Mobile
+   --------------------------------------------------------------------------
+   Everything below is additive and scoped: `max-width: 720px` for layout and
+   `hover: none` for touch affordances. The desktop board is untouched.
+   ========================================================================== */
+
+/* ---- Column tabs (phone only) ----
+   The snap row is a good gesture but a poor map — you can't tell how far along
+   you are or what's left. This strip is the map, and it's bidirectional: tap to
+   scroll, swipe to move the highlight. */
+.stageTabs {
+  display: none;
+  gap: 6px;
+  padding: 10px 12px 2px;
+  overflow-x: auto;
+  flex: none;
+  scrollbar-width: none;
+}
+.stageTabs::-webkit-scrollbar { display: none; }
+.stageTab,
+.stageTabActive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.stageTabActive {
+  border-color: var(--accent);
+  color: var(--fg);
+  background: var(--accent-soft);
+}
+.stageTabNum { color: var(--fg-faint); font-size: 11px; }
+.stageTabActive .stageTabNum { color: var(--accent); }
+.stageTabCount {
+  color: var(--fg-faint);
+  font-size: 11px;
+}
+.stageTabActive .stageTabCount { color: var(--fg-dim); }
+
+/* ---- Long-press action sheet ----
+   Touch has neither drag-and-drop nor a context menu, so without this a phone
+   can read the board but barely change it. Anchored to the bottom, where a
+   thumb already is. */
+.sheetWrap {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.sheet {
+  width: min(520px, 100%);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  box-shadow: var(--shadow-pop);
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+  max-height: 80dvh;
+  overflow-y: auto;
+  animation: sheetUp 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes sheetUp {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+.sheetHead {
+  position: relative;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.sheetTitle { font-size: 15px; }
+.sheetBack {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  min-width: 40px;
+  min-height: 40px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.sheetItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 50px;
+  padding: 12px 16px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--fg);
+  cursor: pointer;
+}
+.sheetItem:disabled { color: var(--fg-faint); cursor: default; }
+.sheetItemDanger { color: var(--accent); }
+.sheetNum { color: var(--fg-faint); font-size: 12px; }
+.sheetChevron { margin-left: auto; color: var(--fg-faint); }
+.sheetCancel {
+  width: 100%;
+  min-height: 50px;
+  padding: 12px 16px;
+  background: transparent;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+/* ---- Touch platforms ---- */
+@media (hover: none) {
+  /* Hover-revealed affordances have no trigger on touch, so they're simply on. */
+  .timelineRail { opacity: 1; }
+  .asideColumn { opacity: 1; }
+  /* Without these, iOS answers a long press with its own selection callout and
+     swallows the gesture. pan-y keeps vertical scrolling alive while the hold
+     timer runs. */
+  .card {
+    -webkit-touch-callout: none;
+    user-select: none;
+    touch-action: pan-y;
+  }
+  /* Comfortable targets for the icon buttons that are text-sized on desktop. */
+  .bell,
+  .calNav,
+  .drawerClose {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  /* Deliberately 11px on desktop, which is exactly the size iOS zooms for. A
+     module class outranks the element rule in globals.css, so it needs saying
+     here too. */
+  .tagInput { font-size: 16px; }
+}
+
+/* ---- Phone layout ---- */
+@media (max-width: 720px) {
+  /* The board becomes one column per swipe. 86vw leaves a sliver of the next
+     column showing — that peek is the only thing that says "this scrolls". */
+  .board {
+    justify-content: flex-start;
+    scroll-snap-type: x mandatory;
+    overscroll-behavior-x: contain;
+    gap: 12px;
+    padding: 12px;
+  }
+  .column {
+    flex: 0 0 86vw;
+    scroll-snap-align: center;
+  }
+  .asideColumn { flex: 0 0 86vw; }
+  .stageTabs { display: flex; }
+
+  /* Header: the view toggle is primary navigation, so it gets its own full
+     row; calendar and search move into the ··· menu, which already exists. */
+  .header {
+    padding: 10px 12px;
+    padding-top: calc(10px + env(safe-area-inset-top));
+    gap: 8px;
+  }
+  .viewToggle {
+    order: 3;
+    flex: 1 0 100%;
+  }
+  .viewBtn,
+  .viewActive {
+    flex: 1;
+    padding: 7px 6px;
+    text-align: center;
+  }
+  .hideOnMobile { display: none; }
+  .headerControls { gap: 6px; }
+  /* A header button that wraps onto three lines costs more vertical space than
+     the first row of cards. They stay on one line and shrink instead. */
+  .headerControls :global(.btn) {
+    padding: 6px 9px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .select { max-width: 130px; }
+  .logoLetter { height: 22px; }
+  .wordmarkSuffix { font-size: 20px; }
+  /* Filters scroll sideways rather than stacking: with a dozen tags they were
+     pushing the board itself below the fold. */
+  .filterRow {
+    padding: 10px 12px 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .filterRow::-webkit-scrollbar { display: none; }
+  .tagPill,
+  .tagPillActive { flex: none; }
+  /* Popovers anchored to the right edge must not run off it. */
+  .bellMenu { width: min(300px, calc(100vw - 24px)); }
+
+  /* Expanded card: a full-screen sheet. Anything smaller wastes the only screen
+     there is, and the composer needs every pixel. */
+  .cardExpandWrap { padding: 0; }
+  .cardExpand,
+  .cardExpandWide {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: none;
+    border-radius: 0;
+  }
+  .drawerHead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--panel);
+    padding: 12px 14px;
+    padding-top: calc(12px + env(safe-area-inset-top));
+  }
+  .drawerBody { padding: 14px; }
+  .compose { padding: 14px; }
+  .actions { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .composeTabs { flex-wrap: wrap; }
+  /* The markdown cheatsheet is the first thing worth losing when the row runs
+     out of width — the syntax still works, it just isn't advertised. */
+  .composeTabs .attachSize { display: none; }
+
+  /* Overlays sit at the bottom, within thumb reach, like the action sheet. */
+  .modal {
+    padding: 0;
+    place-items: end center;
+  }
+  .modalCard {
+    width: 100%;
+    border-radius: 10px 10px 0 0;
+    border-bottom: none;
+    padding: 20px 16px;
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+    max-height: 92dvh;
+    overflow-y: auto;
+  }
+  .paletteWrap { padding-top: 6vh; }
+  .palette { width: 96%; }
+  .calWrap { padding: 12px; }
+
+  .stats { padding: 16px 14px 40px; }
+  .today { padding: 16px 14px 40px; }
+  /* Rows wrap rather than pushing their actions off the edge. */
+  .todayRow,
+  .taskListRow { flex-wrap: wrap; }
+}
