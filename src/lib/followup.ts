@@ -1,4 +1,4 @@
-import type { Contact, OwnerTask, Stage } from "@/lib/types";
+import { isNonPipeline, type Contact, type OwnerTask, type Stage } from "@/lib/types";
 
 // Pure follow-up logic — no server imports, safe on the client. The board and
 // the Today view derive their buckets/flags from these so "due" means the same
@@ -70,6 +70,10 @@ export function isDueForFollowup(c: Contact, now: number): boolean {
   if (isSnoozed(c, now)) return false;
   if (c.unread) return false; // an unread reply is "to handle", not a nudge
   if (c.stage === "won") return false;
+  // A deliverability seed or warmup address is never going to reply, and you
+  // are never going to chase it. Nagging about them every three days would
+  // drown the genuine follow-ups this engine exists to surface.
+  if (isNonPipeline(c.tags)) return false;
   return daysSince(c.last_activity_at, now) >= CADENCE_DAYS[c.stage];
 }
 
@@ -157,6 +161,9 @@ export function bucketToday(contacts: Contact[], now: number): TodayBuckets {
   const quiet: Contact[] = [];
   for (const c of contacts) {
     if (isSnoozed(c, now)) continue;
+    // Seeds and warmup never belong in "what needs you today" — including a
+    // bounce-back from a test inbox, which would otherwise sit in `replies`.
+    if (isNonPipeline(c.tags)) continue;
     if (c.unread) {
       (c.triage === "quick_ack" ? quickAck : replies).push(c);
     } else if (isMeetingToday(c, now)) {

@@ -29,6 +29,8 @@ function Kpi({ label, value, sub, accent }: { label: string; value: string; sub?
 
 type AuthCheckView = { status: "pass" | "warn" | "fail"; record: string | null; problem: string; advice: string };
 type CaptureHealth = { status: "active" | "expired" | "not_enabled"; expiration: string | null };
+type AnalyticsWithExcluded = Analytics & { excluded?: { tests: number; warmups: number; sends: number } };
+
 type Deliverability = {
   connected: boolean;
   mailbox?: string;
@@ -168,7 +170,7 @@ function CaptureRow({ capture }: { capture?: CaptureHealth }) {
 }
 
 export default function AnalyticsView({ owner }: { owner: string }) {
-  const [a, setA] = useState<Analytics | null>(null);
+  const [a, setA] = useState<AnalyticsWithExcluded | null>(null);
   const [d, setD] = useState<Deliverability | null>(null);
   const [warmupStartedAt, setWarmupStartedAt] = useState("");
   const [plateau, setPlateau] = useState("");
@@ -389,6 +391,26 @@ export default function AnalyticsView({ owner }: { owner: string }) {
       <p className="eyebrow" style={{ marginBottom: 10 }}>
         pipeline analytics
       </p>
+      {/* Say what these numbers exclude. A seed inbox silently missing from the
+          funnel is more confusing than a line explaining it isn't a prospect. */}
+      {a.excluded && a.excluded.tests + a.excluded.warmups > 0 && (
+        <p style={{ fontSize: 11, color: "var(--fg-faint)", margin: "-4px 0 10px" }}>
+          excludes{" "}
+          {a.excluded.tests > 0 && (
+            <>
+              <b>{a.excluded.tests}</b> deliverability test{a.excluded.tests === 1 ? "" : "s"}
+            </>
+          )}
+          {a.excluded.tests > 0 && a.excluded.warmups > 0 && " and "}
+          {a.excluded.warmups > 0 && (
+            <>
+              <b>{a.excluded.warmups}</b> warmup card{a.excluded.warmups === 1 ? "" : "s"}
+            </>
+          )}
+          {a.excluded.sends > 0 && <> · {a.excluded.sends} sends</>} — real mail that counts toward
+          the domain above, but isn&apos;t pipeline
+        </p>
+      )}
       <div className={styles.kpiGrid}>
         <Kpi label="contacts" value={String(a.totalContacts)} />
         <Kpi label="active pipeline" value={String(a.activePipeline)} sub="in flight" />

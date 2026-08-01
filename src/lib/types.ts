@@ -8,6 +8,21 @@ export type EventKind = "sent" | "view" | "reply" | "note" | "meeting" | "moved"
 
 export const STAGES: Stage[] = ["queued", "contacted", "replied", "meeting", "won"];
 
+/**
+ * Tags marking a card that isn't real pipeline.
+ *
+ * Deliverability seeds and warmup traffic are genuine sends — they count toward
+ * sending volume and domain reputation, because mailbox providers see them like
+ * any other mail. They are NOT prospects, so they must stay out of the pipeline
+ * numbers (stage counts, reply rate, funnel) and out of the follow-up engine,
+ * which would otherwise nag you to chase a seed inbox every three days.
+ */
+export const NON_PIPELINE_TAGS = ["test", "warmup"] as const;
+
+export function isNonPipeline(tags: string[] | null | undefined): boolean {
+  return !!tags?.some((t) => (NON_PIPELINE_TAGS as readonly string[]).includes(t));
+}
+
 export type Contact = {
   id: string;
   owner_id: string;
@@ -146,6 +161,10 @@ export type TagStat = { tag: string; n: number };
 export type WeekStat = { weekStart: string; touches: number; replies: number };
 
 export type Analytics = {
+  /** Cards deliberately left OUT of every figure below — deliverability seeds
+   *  and warmup traffic. Real sends that affect the domain, but not prospects,
+   *  so they're reported separately rather than silently dropped. */
+  excluded: { tests: number; warmups: number; sends: number };
   totalContacts: number;
   stageCounts: Record<Stage, number>;
   byChannel: ChannelStat[];

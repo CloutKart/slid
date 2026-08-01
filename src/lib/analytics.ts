@@ -6,10 +6,19 @@ import { STAGES } from "@/lib/types";
 // Journal analytics, derived entirely from contact + journal_event (no new
 // source). "Reached" = anything past queued; "replied" = replied/meeting/won.
 
+// Deliverability seeds and warmup traffic are real sends — they belong in the
+// deliverability panel, and they affect domain reputation. They are not
+// prospects, so every pipeline figure below excludes them. Kept as one constant
+// rather than repeated inline, so a new query can't quietly forget it.
+const PIPELINE_ONLY = `NOT (tags && ARRAY['test','warmup']::text[])`;
+const PIPELINE_ONLY_C = `NOT (c.tags && ARRAY['test','warmup']::text[])`;
+/** journal_event has no tags of its own; scope it through its contact. */
+const PIPELINE_EVENT = `EXISTS (SELECT 1 FROM contact pc WHERE pc.id = journal_event.contact_id AND NOT (pc.tags && ARRAY['test','warmup']::text[]))`;
+
 export async function getAnalytics(session: AppSession, ownerId: string): Promise<Analytics> {
   return withUser(identity(session), async (client) => {
     const stageRes = await client.query<{ stage: Stage; n: string }>(
-      `SELECT stage, count(*)::int AS n FROM contact WHERE owner_id = $1 GROUP BY stage`,
+      `SELECT stage, count(*)::int AS n FROM contact WHERE owner_id = $1 AND ${PIPELINE_ONLY} GROUP BY stage`,
       [ownerId],
     );
     const stageCounts = Object.fromEntries(STAGES.map((s) => [s, 0])) as Record<Stage, number>;
@@ -21,7 +30,7 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
               count(*)::int AS total,
               count(*) FILTER (WHERE stage <> 'queued')::int AS reached,
               count(*) FILTER (WHERE stage IN ('replied','meeting','won'))::int AS replied
-       FROM contact WHERE owner_id = $1 GROUP BY channel`,
+       FROM contact WHERE owner_id = $1 AND ${PIPELINE_ONLY} GROUP BY channel`,
       [ownerId],
     );
     const byChannel: ChannelStat[] = chanRes.rows.map((r) => ({
@@ -37,7 +46,7 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
          SELECT contact_id,
                 min(occurred_at) FILTER (WHERE kind = 'sent')  AS first_sent,
                 min(occurred_at) FILTER (WHERE kind = 'reply') AS first_reply
-         FROM journal_event WHERE owner_id = $1 GROUP BY contact_id
+         FROM journal_event WHERE owner_id = $1 AND ${PIPELINE_EVENT} GROUP BY contact_id
        )
        SELECT percentile_cont(0.5) WITHIN GROUP (
                 ORDER BY EXTRACT(EPOCH FROM (first_reply - first_sent)) / 3600.0
@@ -65,8 +74,8 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
                    WHEN 'meeting' THEN interval '5 days'
                    ELSE interval '9999 days' END)
          )::int AS due,
-         (SELECT count(*)::int FROM journal_event WHERE owner_id = $1) AS touches
-       FROM contact WHERE owner_id = $1`,
+         (SELECT count(*)::int FROM journal_event WHERE owner_id = $1 AND ${PIPELINE_EVENT}) AS touches
+       FROM contact WHERE owner_id = $1 AND ${PIPELINE_ONLY}`,
       [ownerId],
     );
     const s = sig.rows[0] ?? { unread: 0, active: 0, meetings: 0, due: 0, touches: 0 };
@@ -74,7 +83,7 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
     const tagRes = await client.query<{ tag: string; n: number }>(
       `SELECT t AS tag, count(*)::int AS n
        FROM contact c, unnest(c.tags) AS t
-       WHERE c.owner_id = $1
+       WHERE c.owner_id = $1 AND ${PIPELINE_ONLY_C}
        GROUP BY t ORDER BY n DESC, t ASC LIMIT 8`,
       [ownerId],
     );
@@ -90,6 +99,7 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
               count(j.*) FILTER (WHERE j.kind = 'reply')::int AS replies
        FROM weeks w
        LEFT JOIN journal_event j ON date_trunc('week', j.occurred_at) = w.wk AND j.owner_id = $1
+         AND EXISTS (SELECT 1 FROM contact pc WHERE pc.id = j.contact_id AND NOT (pc.tags && ARRAY['test','warmup']::text[]))
        GROUP BY w.wk ORDER BY w.wk`,
       [ownerId],
     );
@@ -99,10 +109,29 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
       replies: Number(r.replies),
     }));
 
+    // What the pipeline figures above deliberately leave out. Reported rather
+    // than hidden: a card silently missing from the funnel is confusing, and
+    // "47 prospects + 12 test sends" is more honest than either number alone.
+    const excludedRes = await client.query<{ tests: number; warmups: number; sends: number }>(
+      `SELECT
+         count(*) FILTER (WHERE 'test'   = ANY(tags))::int AS tests,
+         count(*) FILTER (WHERE 'warmup' = ANY(tags))::int AS warmups,
+         (SELECT count(*)::int FROM journal_event je
+           WHERE je.owner_id = $1 AND je.kind = 'sent' AND je.via = 'gmail'
+             AND EXISTS (SELECT 1 FROM contact tc
+                         WHERE tc.id = je.contact_id
+                           AND tc.tags && ARRAY['test','warmup']::text[])) AS sends
+       FROM contact
+       WHERE owner_id = $1 AND tags && ARRAY['test','warmup']::text[]`,
+      [ownerId],
+    );
+    const ex = excludedRes.rows[0] ?? { tests: 0, warmups: 0, sends: 0 };
+
     const reached = byChannel.reduce((sum, c) => sum + c.reached, 0);
     const won = stageCounts.won;
 
     return {
+      excluded: { tests: Number(ex.tests), warmups: Number(ex.warmups), sends: Number(ex.sends) },
       totalContacts,
       stageCounts,
       byChannel,

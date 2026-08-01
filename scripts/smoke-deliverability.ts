@@ -25,6 +25,8 @@ import { isBounceMessage, outboundVerdict, parseDeliveryStatus, parseRecipients,
 import { isMachineryAddress, tagsForCapturedSend } from "@/lib/outbound-tags";
 import { applyBounce, applyOutboundSend, bounceStats, sentLast24h } from "@/lib/email-account";
 import { addContact, getBoard } from "@/lib/queries";
+import { bucketToday, isDueForFollowup } from "@/lib/followup";
+import { isNonPipeline, type Contact } from "@/lib/types";
 import type { AppSession } from "@/lib/session";
 import type { Identity } from "@/lib/db";
 
@@ -264,6 +266,30 @@ async function main() {
     testSubjects: [], warmupSubjects: [], teamDomains: [],
   }).join() === "auto");
 
+  console.log("tests are excluded from pipeline, not from deliverability:");
+  const seedCard = (tags: string[]): Contact => ({
+    id: "s", owner_id: ALICE_ID, name: "Seed", company: null, role_title: null,
+    channel: "email", stage: "contacted", digest: null, unread: false,
+    last_activity_at: new Date(NOW - 9 * DAY).toISOString(), email: "seed@x.co",
+    gmail_thread_id: null, linkedin_url: null, snooze_until: null,
+    next_meeting_at: null, next_meeting_link: null, tags,
+  });
+  check("a #test card is non-pipeline", isNonPipeline(["auto", "test"]));
+  check("a #warmup card is non-pipeline", isNonPipeline(["auto", "warmup"]));
+  check("a plain auto-created card is still pipeline", !isNonPipeline(["auto"]));
+  check("an untagged card is pipeline", !isNonPipeline([]) && !isNonPipeline(null));
+  // 9 days quiet in `contacted` would normally be well past the 3-day cadence.
+  check("a real card that stale IS due", isDueForFollowup(seedCard(["auto"]), NOW));
+  check("…but a seed never nags", !isDueForFollowup(seedCard(["auto", "test"]), NOW));
+  check("…nor does warmup", !isDueForFollowup(seedCard(["auto", "warmup"]), NOW));
+  const buckets = bucketToday(
+    [seedCard(["auto"]), { ...seedCard(["auto", "test"]), id: "t" }, { ...seedCard(["auto", "test"]), id: "u", unread: true }],
+    NOW,
+  );
+  check("Today shows the real card only", buckets.due.length + buckets.quiet.length === 1);
+  // Even a bounce-back landing on a seed card must stay out of "needs you".
+  check("an unread seed does not appear in replies", buckets.replies.length === 0);
+
   console.log("reputation meter:");
   const perfectAuth = {
     spf: { status: "pass" as const },
@@ -476,6 +502,43 @@ async function main() {
     });
     const freeCard = (await getBoard(ALICE, ALICE_ID)).find((c) => c.id === free.contactId);
     check("a free provider leaves company empty rather than guessing 'Gmail'", !freeCard?.company);
+
+    console.log("DB: analytics excludes tests, deliverability still counts them:");
+    const { getAnalytics } = await import("@/lib/analytics");
+    const { setTags } = await import("@/lib/queries");
+
+    const beforeStats = await getAnalytics(ALICE, ALICE_ID);
+    const beforeVolume = await sentLast24h(ALICE_IDN);
+
+    const seed = await addContact(ALICE, {
+      name: "Seed Inbox", channel: "email", email: `seed${uniq}@seedlist.test`,
+      company: null, role_title: null, hook: null,
+    });
+    await setTags(ALICE, seed.id, ["auto", "test"]);
+    // A real send to that seed: it hits an inbox, so it must count for the
+    // domain even though it is not pipeline.
+    await withUser(ALICE_IDN, async (client) => {
+      await client.query(
+        `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id, via)
+         VALUES ($1,$2,'sent','seed send',$3,'gmail')`,
+        [seed.id, ALICE_ID, `seed-send-${uniq}`],
+      );
+    });
+
+    const afterStats = await getAnalytics(ALICE, ALICE_ID);
+    const afterVolume = await sentLast24h(ALICE_IDN);
+
+    check("a seed card does NOT raise total contacts", afterStats.totalContacts === beforeStats.totalContacts);
+    check(
+      "…nor the Reached out count",
+      afterStats.stageCounts.queued === beforeStats.stageCounts.queued &&
+        afterStats.stageCounts.contacted === beforeStats.stageCounts.contacted,
+    );
+    check("…nor the touch count behind avg touches", afterStats.avgTouchesPerContact === beforeStats.avgTouchesPerContact);
+    check("it IS reported as an excluded test", afterStats.excluded.tests > beforeStats.excluded.tests);
+    check("…with its sends counted there", afterStats.excluded.sends > beforeStats.excluded.sends);
+    // The whole point of the split: providers saw this email, so the domain did.
+    check("and it DOES count toward 24h sending volume", afterVolume === beforeVolume + 1);
 
     console.log("DB: bounce application:");
     const beforeBounces = await bounceStats(ALICE_IDN);
