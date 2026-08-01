@@ -539,16 +539,6 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   .aiSuggestAccepting { transition: none; }
 }
 
-/* Stack the two blocks on narrow screens. */
-@media (max-width: 900px) {
-  .cardCols { flex-direction: column; }
-  .cardCompose {
-    width: 100%;
-    min-width: 0;
-    border-left: none;
-    border-top: 1px solid var(--border);
-  }
-}
 .drawerHead {
   padding: 18px 20px 14px;
   border-bottom: 1px solid var(--border);
@@ -567,6 +557,36 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
 }
 .drawerClose:hover { border-color: var(--border); color: var(--fg); }
 .drawerBody { padding: 16px 20px; overflow-y: auto; flex: 1; min-width: 0; }
+
+/* Stack the two blocks on narrow screens.
+
+   Side by side each block scrolls independently — that is what makes the
+   composer usable beside a long journal. Stacked, the same rule gave the
+   details block only the ~28px the composer left over, so the entire context
+   section (digest, tags, tasks, journal) was present in the DOM and impossible
+   to reach. Stacked, the CONTAINER scrolls and the blocks size to their
+   content.
+
+   These overrides must sit AFTER the .drawerBody definition above: same
+   specificity, so source order is what decides. */
+@media (max-width: 900px) {
+  .cardCols {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .drawerBody {
+    flex: none;
+    overflow: visible;
+  }
+  .cardCompose {
+    width: 100%;
+    min-width: 0;
+    flex: none;
+    overflow: visible;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
 .colLabel {
   font-size: 11px;
   letter-spacing: 0.08em;
@@ -1696,7 +1716,24 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
     font-size: 12px;
     white-space: nowrap;
   }
-  .select { max-width: 130px; }
+  /* bell / ··· / zzz are absolute popovers anchored to a button near the right
+     edge. At this width that leaves a 300px panel floating over the middle of
+     the board, overlapping the nav it dropped out of. Same content, docked to
+     the bottom, where the thumb is — matching the long-press action sheet. */
+  .bellMenu {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    width: 100%;
+    max-height: 70dvh;
+    border-radius: 10px 10px 0 0;
+    border-bottom: none;
+    padding-bottom: max(0px, env(safe-area-inset-bottom));
+  }
+  .bellItem,
+  .menuItem { min-height: 48px; }
   .logoLetter { height: 22px; }
   .wordmarkSuffix { font-size: 20px; }
   /* Filters scroll sideways rather than stacking: with a dozen tags they were
@@ -1710,9 +1747,6 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   .filterRow::-webkit-scrollbar { display: none; }
   .tagPill,
   .tagPillActive { flex: none; }
-  /* Popovers anchored to the right edge must not run off it. */
-  .bellMenu { width: min(300px, calc(100vw - 24px)); }
-
   /* Expanded card: a full-screen sheet. Anything smaller wastes the only screen
      there is, and the composer needs every pixel. */
   .cardExpandWrap { padding: 0; }
@@ -1819,4 +1853,18 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   font-size: 11px;
   color: var(--fg-faint);
   line-height: 1.5;
+}
+
+/* The current board in the ··· switcher. Coral is reserved for attention, so
+   the selected row is marked by weight and a tick, not by fill. */
+.menuItemOn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  cursor: pointer;
+  color: var(--fg);
 }

@@ -722,9 +722,12 @@ export default function Board({
 
           {/* Shown whenever there's more than one board to look at — the founder
               sees everyone, an org with read-across sees its own people. */}
+          {/* Hidden on a phone, where 130px of header truncated every name to
+              "You · found⌄" and pushed ··· off the edge. The same list lives in
+              the ··· menu at full width — see below. */}
           {team.length > 1 && (
             <select
-              className={styles.select}
+              className={`${styles.select} ${styles.hideOnMobile}`}
               value={viewOwner}
               onChange={(e) => router.push(`/?owner=${e.target.value}`)}
               aria-label="Whose board to view"
@@ -882,6 +885,28 @@ export default function Board({
                     >
                       calendar
                     </button>
+                    {/* Full-width rows rather than a squeezed <select>: these
+                        are people's names, and half a name is no name. */}
+                    {team.length > 1 && (
+                      <>
+                        <div className={styles.bellGroup}>whose board</div>
+                        {team.map((m) => (
+                          <button
+                            key={m.id}
+                            className={m.id === viewOwner ? styles.menuItemOn : styles.menuItem}
+                            onClick={() => {
+                              setShowMore(false);
+                              router.push(`/?owner=${m.id}`);
+                            }}
+                          >
+                            {m.id === session.userId ? "You" : m.name ?? m.email}
+                            {m.role === "founder" ? " · founder" : ""}
+                            {m.id === viewOwner ? " ✓" : ""}
+                          </button>
+                        ))}
+                        <div className={styles.bellGroup}>more</div>
+                      </>
+                    )}
                   </>
                 )}
                 {canWrite && (
