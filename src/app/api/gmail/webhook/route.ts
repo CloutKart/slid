@@ -56,8 +56,33 @@ async function processNotification(note: GmailNotification): Promise<void> {
   }
 
   const matched = new Set<string>();
+  // Set when a message couldn't be read for a reason that might succeed later.
+  // Only then do we hold the cursor back; see the updateHistoryId call below.
+  let transientFailure = false;
+
   for (const ref of added) {
-    const msg = await getMessage(accessToken, ref.id);
+    let msg;
+    try {
+      msg = await getMessage(accessToken, ref.id);
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      // 404 means the message no longer exists — deleted, or a draft discarded
+      // between Gmail recording the history entry and us reading it. 403 means
+      // we may never read it. Both are permanent, so skip and move on.
+      //
+      // This guard is the difference between losing ONE message and losing
+      // ingestion entirely: an unhandled throw here escapes the loop, so
+      // updateHistoryId below never runs, the cursor never advances, and every
+      // later push replays the same window and dies on the same message. One
+      // unreadable message would silently wedge the mailbox forever.
+      if (status === 404 || status === 403) {
+        console.warn(`[gmail/webhook] skipping unreadable message ${ref.id} (${status})`);
+      } else {
+        console.error(`[gmail/webhook] transient failure reading ${ref.id}:`, err);
+        transientFailure = true;
+      }
+      continue;
+    }
 
     // Mail the user sent themselves, from Gmail rather than from slid. Journal
     // it onto the matching card — and when it's a fresh thread to someone new,
@@ -124,7 +149,15 @@ async function processNotification(note: GmailNotification): Promise<void> {
     }
   }
 
-  await updateHistoryId(id, note.historyId);
+  // Advance the cursor unless something transient (a 5xx, a network blip) means
+  // a message might still be readable next time — holding back lets Gmail's next
+  // push retry it. A PERMANENTLY unreadable message never blocks this, which is
+  // the whole point: a stuck cursor stops every future message, not just one.
+  if (transientFailure) {
+    console.warn("[gmail/webhook] holding historyId back to retry a transient read failure");
+  } else {
+    await updateHistoryId(id, note.historyId);
+  }
 
   // Best-effort AI enrichment for freshly-replied cards (suggested move, drafts,
   // commitments, digest). Never blocks or breaks the reply itself.
