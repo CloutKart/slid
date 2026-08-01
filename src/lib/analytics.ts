@@ -129,6 +129,19 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
     );
     const ex = excludedRes.rows[0] ?? { tests: 0, warmups: 0, internals: 0, sends: 0 };
 
+    // Deliberately NOT filtered by PIPELINE_ONLY: placement is a deliverability
+    // measure, and the deliverability tests are precisely the cards carrying it.
+    const placeRes = await client.query<{ inbox: number; promotions: number; spam: number; recorded: number }>(
+      `SELECT
+         count(*) FILTER (WHERE placement = 'inbox')::int      AS inbox,
+         count(*) FILTER (WHERE placement = 'promotions')::int AS promotions,
+         count(*) FILTER (WHERE placement = 'spam')::int       AS spam,
+         count(*) FILTER (WHERE placement IS NOT NULL)::int    AS recorded
+       FROM contact WHERE owner_id = $1`,
+      [ownerId],
+    );
+    const pl = placeRes.rows[0] ?? { inbox: 0, promotions: 0, spam: 0, recorded: 0 };
+
     const reached = byChannel.reduce((sum, c) => sum + c.reached, 0);
     const won = stageCounts.won;
 
@@ -138,6 +151,12 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
         warmups: Number(ex.warmups),
         internals: Number(ex.internals),
         sends: Number(ex.sends),
+      },
+      placement: {
+        inbox: Number(pl.inbox),
+        promotions: Number(pl.promotions),
+        spam: Number(pl.spam),
+        recorded: Number(pl.recorded),
       },
       totalContacts,
       stageCounts,

@@ -59,6 +59,27 @@ export function isNonPipeline(tags: string[] | null | undefined): boolean {
   return asideColumnFor(tags) !== null;
 }
 
+/**
+ * Where a message landed in the recipient's mailbox.
+ *
+ * This is what a deliverability test is FOR — a send that reached the spam
+ * folder is, for every practical purpose, a send that did not happen. Null
+ * (absent from this list) means "not known", and the distinction is load-bearing
+ * everywhere it's counted: treating unknown as inbox manufactures a reassuring
+ * placement rate out of cards nobody ever checked.
+ */
+export const PLACEMENTS = [
+  { key: "inbox", label: "inbox", color: "var(--health-active)" },
+  { key: "promotions", label: "promotions", color: "var(--health-warm)" },
+  { key: "spam", label: "spam", color: "var(--accent)" },
+] as const;
+
+export type Placement = (typeof PLACEMENTS)[number]["key"];
+
+export function placementMeta(p: Placement | null | undefined) {
+  return PLACEMENTS.find((x) => x.key === p) ?? null;
+}
+
 export type Contact = {
   id: string;
   owner_id: string;
@@ -80,6 +101,11 @@ export type Contact = {
    *  mailed again — repeatedly sending to dead addresses is what turns a bounce
    *  problem into a domain-reputation problem. Set by the Gmail webhook. */
   email_status?: "ok" | "soft_bounce" | "hard_bounce";
+  /** Where mail to this address actually landed. Null is "not known", which is
+   *  deliberately NOT the same as 'inbox' — see PLACEMENTS. */
+  placement?: Placement | null;
+  placement_at?: string | null;
+  placement_source?: "auto" | "manual" | null;
   tags: string[];
   // Joined from contact_ai for the board/Today (optional — absent on some queries).
   triage?: TriagePriority | null;
@@ -201,6 +227,12 @@ export type Analytics = {
    *  and warmup traffic. Real sends that affect the domain, but not prospects,
    *  so they're reported separately rather than silently dropped. */
   excluded: { tests: number; warmups: number; internals: number; sends: number };
+  /** Where mail to these addresses landed, counted over cards where it is
+   *  actually known. `recorded` is the denominator on purpose: a placement rate
+   *  computed over every card would silently treat "never checked" as "inbox".
+   *  Counted across ALL cards, tests included — placement is a deliverability
+   *  figure, and the tests are the whole point of measuring it. */
+  placement: { inbox: number; promotions: number; spam: number; recorded: number };
   totalContacts: number;
   stageCounts: Record<Stage, number>;
   byChannel: ChannelStat[];

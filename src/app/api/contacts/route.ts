@@ -10,6 +10,7 @@ import {
   markRead,
   moveCard,
   scheduleMeeting,
+  setPlacement,
   setTags,
   snoozeCard,
   unsnoozeCard,
@@ -46,6 +47,13 @@ const patchSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("unsnooze"), contactId: z.uuid() }),
   z.object({ action: z.literal("schedule_meeting"), contactId: z.uuid(), at: z.iso.datetime().nullable() }),
   z.object({ action: z.literal("tags"), contactId: z.uuid(), tags: z.array(z.string().max(40)).max(20) }),
+  // Nullable on purpose: clearing a placement back to "not known" has to be
+  // possible, or a mis-click becomes a permanent claim about deliverability.
+  z.object({
+    action: z.literal("placement"),
+    contactId: z.uuid(),
+    placement: z.enum(["inbox", "spam", "promotions"]).nullable(),
+  }),
   z.object({
     action: z.literal("update"),
     contactId: z.uuid(),
@@ -142,6 +150,12 @@ export async function PATCH(req: Request): Promise<NextResponse> {
       }
       case "tags": {
         const contact = await setTags(session, input.contactId, input.tags);
+        return contact
+          ? NextResponse.json({ contact })
+          : NextResponse.json({ error: "not_writable" }, { status: 404 });
+      }
+      case "placement": {
+        const contact = await setPlacement(session, input.contactId, input.placement);
         return contact
           ? NextResponse.json({ contact })
           : NextResponse.json({ error: "not_writable" }, { status: 404 });

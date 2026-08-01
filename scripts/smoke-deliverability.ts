@@ -21,10 +21,10 @@ import {
 } from "@/lib/deliverability";
 import { checkSpamRisk } from "@/lib/guardrail";
 import { companyFromEmail } from "@/lib/contact-enrich";
-import { isBounceMessage, outboundVerdict, parseDeliveryStatus, parseRecipients, type ParsedMessage } from "@/lib/gmail";
+import { isBounceMessage, outboundVerdict, parseDeliveryStatus, parseRecipients, placementOf, type ParsedMessage } from "@/lib/gmail";
 import { isMachineryAddress, tagsForCapturedSend } from "@/lib/outbound-tags";
-import { applyBounce, applyOutboundSend, bounceStats, sentLast24h } from "@/lib/email-account";
-import { addContact, getBoard } from "@/lib/queries";
+import { applyBounce, applyOutboundSend, applyPlacement, bounceStats, noteInboundSpam, sentLast24h } from "@/lib/email-account";
+import { addContact, getBoard, setPlacement } from "@/lib/queries";
 import { bucketToday, isDueForFollowup } from "@/lib/followup";
 import { asideColumnFor, isNonPipeline, type Contact } from "@/lib/types";
 import type { AppSession } from "@/lib/session";
@@ -394,6 +394,19 @@ async function main() {
   check("a DNS lookup failure excludes those components rather than failing them",
     noDns.components.filter((c) => c.earned === null).length === 3 && noDns.score === 100);
 
+  console.log("inbox placement (pure):");
+  {
+    // Spam outranks everything: a message can carry SPAM alongside category
+    // labels, and the folder it is actually sitting in is the answer.
+    check("SPAM wins over any other label", placementOf(["SPAM", "CATEGORY_PROMOTIONS", "INBOX"]) === "spam");
+    check("promotions is distinguished from the primary inbox", placementOf(["INBOX", "CATEGORY_PROMOTIONS"]) === "promotions");
+    check("plain INBOX is inbox", placementOf(["INBOX", "UNREAD"]) === "inbox");
+    // A message that was only ever sent was never received anywhere, so it has
+    // no placement — recording one would invent a delivery that didn't happen.
+    check("a SENT-only copy has no placement", placementOf(["SENT"]) === null);
+    check("no labels at all has no placement", placementOf([]) === null);
+  }
+
   console.log("bounce report parsing:");
   const hardDsn = [
     "Reporting-MTA: dns; googlemail.com",
@@ -587,6 +600,82 @@ async function main() {
     const stats = await bounceStats(ALICE_IDN);
     check("bounce stats count hard-bounce events, not unique contacts", stats.bounced - beforeBounces.bounced === 2);
     check("bounce stats report sent volume", stats.sent >= 2);
+  }
+
+  console.log("\ninbox placement (db):");
+  {
+    const uniq = Date.now();
+    const seed = `place${uniq}@seedlist.test`;
+    const card = await addContact(ALICE, {
+      name: "Placement Seed", channel: "email", email: seed, hook: "seed",
+    });
+
+    const p1 = await applyPlacement(ALICE_ID, {
+      recipientEmail: seed, threadId: null, placement: "spam", source: "auto",
+    });
+    check("placement matches the card for the address we sent to", p1.matched && p1.contactId === card!.id);
+    check("a first placement counts as a change", p1.changed === true);
+
+    const p2 = await applyPlacement(ALICE_ID, {
+      recipientEmail: seed, threadId: null, placement: "spam", source: "auto",
+    });
+    // History replays; the same answer twice must not fill the timeline with
+    // identical "landed in spam" notes.
+    check("re-reporting the same placement is not a change", p2.changed === false);
+
+    const board = await getBoard(ALICE, ALICE_ID);
+    const after = board.find((c) => c.id === card!.id)!;
+    check("the card carries the placement", after.placement === "spam");
+    check("the source is recorded", after.placement_source === "auto");
+
+    // The single most important guarantee here: a spam folder is full of mail
+    // from strangers, and none of it may become a lead.
+    const before = board.length;
+    const p3 = await applyPlacement(ALICE_ID, {
+      recipientEmail: `stranger${uniq}@nowhere.test`, threadId: null, placement: "spam", source: "auto",
+    });
+    const board2 = await getBoard(ALICE, ALICE_ID);
+    check("an unmatched address matches nothing", p3.matched === false);
+    check("and no card is created for it", board2.length === before);
+
+    const cleared = await setPlacement(ALICE, card!.id, null);
+    check("clearing a placement resets it to unknown", cleared?.placement === null);
+    check("and clears the source with it", !cleared?.placement_source);
+
+    const manual = await setPlacement(ALICE, card!.id, "inbox");
+    check("setting it by hand records the manual source", manual?.placement === "inbox" && manual?.placement_source === "manual");
+  }
+
+  console.log("\ntheir reply filtered into our spam:");
+  {
+    const uniq = Date.now();
+    const sender = `quiet${uniq}@prospect.test`;
+    const card = await addContact(ALICE, {
+      name: "Quiet Prospect", channel: "email", email: sender, hook: "intro",
+    });
+
+    const n1 = await noteInboundSpam(ALICE_ID, {
+      senderEmail: sender, threadId: null, messageId: `spam-${uniq}`, subject: "Re: intro",
+    });
+    check("a spam-foldered reply is noted against the card", n1.matched && n1.contactId === card!.id);
+
+    const board = await getBoard(ALICE, ALICE_ID);
+    const after = board.find((c) => c.id === card!.id)!;
+    // The whole point of the branch: spam must not drive the pipeline.
+    check("it does not move the card to replied", after.stage === "queued");
+    check("it does not raise an unread badge", after.unread === false);
+    // Nor is it a placement — the direction is inbound.
+    check("it is not recorded as a placement", !after.placement);
+
+    const n2 = await noteInboundSpam(ALICE_ID, {
+      senderEmail: sender, threadId: null, messageId: `spam-${uniq}`, subject: "Re: intro",
+    });
+    check("replaying the same message is deduped", n2.matched === true);
+
+    const n3 = await noteInboundSpam(ALICE_ID, {
+      senderEmail: `unknown${uniq}@nowhere.test`, threadId: null, messageId: `spam-x-${uniq}`,
+    });
+    check("spam from someone with no card is ignored", n3.matched === false);
   }
 
   console.log(failures === 0 ? "\n✓ deliverability smoke passed" : `\n✗ ${failures} check(s) failed`);

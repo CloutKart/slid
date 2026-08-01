@@ -8,6 +8,7 @@ import {
   parseDeliveryStatus,
   listAddedMessages,
   outboundVerdict,
+  placementOf,
   refreshAccessToken,
   type GmailNotification,
 } from "@/lib/gmail";
@@ -16,7 +17,9 @@ import {
   applyBounce,
   applyInboundReply,
   applyOutboundSend,
+  applyPlacement,
   getEmailAccount,
+  noteInboundSpam,
   ownerForMailbox,
   updateHistoryId,
 } from "@/lib/email-account";
@@ -105,6 +108,23 @@ async function processNotification(note: GmailNotification): Promise<void> {
           // to colleagues stay separable from real pipeline on the board.
           tags: tagsForCapturedSend({ subject: msg.subject, recipientEmail: recipient.email }, tagConfig),
         }).catch((err) => console.error("applyOutboundSend failed:", err));
+
+        // A seed test addressed to the connected mailbox itself: the message we
+        // sent and the message that arrived are one message, so its labels are
+        // the real answer to "did this land in spam". This is the ONLY placement
+        // slid can read for itself — every other recipient's mailbox is one we
+        // are not authorised on, which is why the rest is entered by hand.
+        if (recipient.email.toLowerCase() === account.email.toLowerCase()) {
+          const landed = placementOf(msg.labelIds.filter((l) => l !== "SENT"));
+          if (landed) {
+            await applyPlacement(ownerId, {
+              recipientEmail: recipient.email,
+              threadId: msg.threadId,
+              placement: landed,
+              source: "auto",
+            }).catch((err) => console.error("applyPlacement failed:", err));
+          }
+        }
       }
       continue;
     }
@@ -119,6 +139,29 @@ async function processNotification(note: GmailNotification): Promise<void> {
           console.error("applyBounce failed:", err),
         );
       }
+      continue;
+    }
+
+    // Gmail filed an inbound message into spam. Note it against an existing card
+    // and stop — after the bounce check, so a spam-foldered delivery report is
+    // still parsed as the bounce it is.
+    //
+    // Deliberately terminal: mail the provider judged to be spam must not move a
+    // card to Replied or raise an unread badge you didn't earn, and a spam
+    // folder full of strangers must never become leads. It is still worth
+    // recording — a reply you never saw looks exactly like no reply, and the
+    // card would go stale in silence.
+    //
+    // This is NOT a placement. The direction is inbound; `placement` means where
+    // OUR mail landed in THEIR mailbox, which Gmail cannot tell us about a
+    // mailbox we aren't authorised on.
+    if (placementOf(msg.labelIds) === "spam" && msg.fromEmail) {
+      await noteInboundSpam(ownerId, {
+        senderEmail: msg.fromEmail,
+        threadId: msg.threadId,
+        messageId: msg.id,
+        subject: msg.subject,
+      }).catch((err) => console.error("noteInboundSpam failed:", err));
       continue;
     }
 

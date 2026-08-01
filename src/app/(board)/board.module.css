@@ -1765,3 +1765,58 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   .todayRow,
   .taskListRow { flex-wrap: wrap; }
 }
+
+/* ---- Inbox placement -----------------------------------------------------
+   Where mail to an address actually landed. A send that reached the spam folder
+   is, for every practical purpose, a send that never happened — so it reads on
+   the tile, not only inside the card. */
+.placeChip {
+  margin-left: auto;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: lowercase;
+}
+.placeBtn,
+.placeBtnOn {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 9px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.placeBtn:hover { border-color: var(--fg-dim); }
+.placeBtnOn { color: var(--fg); }
+.placeBlock { margin-bottom: 10px; }
+.placeHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 5px;
+}
+.placeRate { font-size: 12px; }
+.placeBar {
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--border);
+}
+.placeSeg { height: 100%; }
+.placeLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.placeOf { color: var(--fg-faint); }
+.placeEmpty {
+  margin: 0 0 10px;
+  font-size: 11px;
+  color: var(--fg-faint);
+  line-height: 1.5;
+}

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Analytics, Stage } from "@/lib/types";
-import { STAGES } from "@/lib/types";
+import { PLACEMENTS, STAGES } from "@/lib/types";
 import { BAND_LABEL, type Reputation, type ReputationBand } from "@/lib/deliverability";
 
 import styles from "./board.module.css";
@@ -89,6 +89,61 @@ function ReputationMeter({ rep }: { rep: Reputation }) {
             partial — the Gmail watch isn&apos;t active, so volume and bounce figures may be incomplete
           </span>
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Inbox placement — where mail to these addresses actually landed.
+ *
+ * The number that matters is the spam share, and its denominator is `recorded`
+ * rather than the whole board. A placement rate computed over every card would
+ * count "never checked" as "delivered", which is exactly the reassuring lie a
+ * deliverability panel exists to prevent. With nothing recorded it says so and
+ * shows no rate at all.
+ */
+function Placement({ p }: { p: Analytics["placement"] }) {
+  if (!p) return null;
+  if (p.recorded === 0) {
+    return (
+      <p className={styles.placeEmpty}>
+        no inbox placement recorded yet — open a test card and mark where it landed, or run a spam
+        test and copy the result across
+      </p>
+    );
+  }
+  const spamRate = p.spam / p.recorded;
+  return (
+    <div className={styles.placeBlock}>
+      <div className={styles.placeHead}>
+        <span className="eyebrow">inbox placement</span>
+        <span className={styles.placeRate} style={{ color: spamRate > 0 ? "var(--accent)" : "var(--fg-dim)" }}>
+          {Math.round(spamRate * 100)}% spam
+        </span>
+      </div>
+      <div className={styles.placeBar}>
+        {PLACEMENTS.map((seg) => {
+          const n = p[seg.key];
+          if (n === 0) return null;
+          return (
+            <span
+              key={seg.key}
+              className={styles.placeSeg}
+              style={{ width: `${(n / p.recorded) * 100}%`, background: seg.color }}
+              title={`${n} ${seg.label}`}
+            />
+          );
+        })}
+      </div>
+      <div className={styles.placeLegend}>
+        {PLACEMENTS.map((seg) => (
+          <span key={seg.key}>
+            <span className={styles.legendDot} style={{ background: seg.color }} />
+            {seg.label} {p[seg.key]}
+          </span>
+        ))}
+        <span className={styles.placeOf}>of {p.recorded} checked</span>
       </div>
     </div>
   );
@@ -313,6 +368,8 @@ export default function AnalyticsView({ owner }: { owner: string }) {
               {d.warmup?.label} · {d.volume.label}
             </div>
           )}
+
+          <Placement p={a.placement} />
 
           <form className={styles.warmupForm} onSubmit={(e) => void saveWarmup(e)}>
             <div className={styles.warmupFormHead}>

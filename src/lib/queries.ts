@@ -2,7 +2,7 @@ import { pool, withUser } from "@/lib/db";
 import { identity, type AppSession } from "@/lib/session";
 import type { Contact, EventKind, JournalEvent, NewContact, Stage, TeamMember } from "@/lib/types";
 
-const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, next_meeting_link, tags, email_status`;
+const CONTACT_COLS = `id, owner_id, name, company, role_title, channel, stage, digest, unread, last_activity_at, email, gmail_thread_id, linkedin_url, snooze_until, next_meeting_at, next_meeting_link, tags, email_status, placement, placement_at, placement_source`;
 
 /** Contacts for `ownerId`. RLS permits a founder to read any owner; a member
  *  passing another owner's id simply gets zero rows. */
@@ -230,6 +230,36 @@ export async function setTags(
     const res = await client.query<Contact>(
       `UPDATE contact SET tags = $2 WHERE id = $1 RETURNING ${CONTACT_COLS}`,
       [contactId, clean],
+    );
+    return res.rows[0] ?? null;
+  });
+}
+
+/**
+ * Record by hand where mail to this contact landed.
+ *
+ * This is the path that carries the data slid cannot see for itself: a spam test
+ * run through Instantly reports placement against ITS seed inboxes, which no
+ * Gmail token of ours can read. You copy the answer across; slid keeps it beside
+ * everything else it knows about the address.
+ *
+ * `null` clears it back to unknown, which the panel counts separately from
+ * inbox — a placement rate must never be padded with cards nobody checked.
+ */
+export async function setPlacement(
+  session: AppSession,
+  contactId: string,
+  placement: "inbox" | "spam" | "promotions" | null,
+): Promise<Contact | null> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<Contact>(
+      `UPDATE contact
+       SET placement = $2,
+           placement_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END,
+           placement_source = CASE WHEN $2::text IS NULL THEN NULL ELSE 'manual' END
+       WHERE id = $1
+       RETURNING ${CONTACT_COLS}`,
+      [contactId, placement],
     );
     return res.rows[0] ?? null;
   });

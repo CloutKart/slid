@@ -76,6 +76,26 @@ export function parseName(from: string | null): string | null {
   return m ? m[1].trim() : null;
 }
 
+/**
+ * Where Gmail filed this message — the only placement signal that is real
+ * rather than reported.
+ *
+ * Gmail exposes labels for authorised mailboxes ONLY, so this answers "where did
+ * mail to an inbox slid is connected to land". It can say nothing about a
+ * third-party seed inbox (Instantly's, for instance); that has to be entered by
+ * hand from whatever tool ran the test.
+ *
+ * Returns null for a message that is neither delivered nor filtered — our own
+ * SENT copy, a draft — so the caller never records a placement for a message
+ * that was never received anywhere.
+ */
+export function placementOf(labelIds: string[]): "inbox" | "spam" | "promotions" | null {
+  if (labelIds.includes("SPAM")) return "spam";
+  if (labelIds.includes("CATEGORY_PROMOTIONS")) return "promotions";
+  if (labelIds.includes("INBOX")) return "inbox";
+  return null;
+}
+
 /** True if a message is an inbound reply (not our own send/draft, not from us). */
 export function isInboundReply(msg: ParsedMessage, mailbox: string): boolean {
   if (msg.labelIds.includes("SENT") || msg.labelIds.includes("DRAFT")) return false;
@@ -434,14 +454,24 @@ async function gapi<T>(accessToken: string, path: string, init?: RequestInit): P
 
 /** Register a mailbox watch against a Pub/Sub topic. Expires within 7 days.
  *  SENT is watched alongside INBOX so outreach you send straight from Gmail —
- *  never touching slid — still lands on the board (see applyOutboundSend). */
+ *  never touching slid — still lands on the board (see applyOutboundSend).
+ *
+ *  SPAM is watched too, and only for placement: mail Gmail filters there never
+ *  reaches INBOX, so without it a spam-foldered message produces no notification
+ *  at all and slid would report "nothing arrived" for something that did. The
+ *  webhook records where it landed and stops — spam never creates a card, moves
+ *  a stage, or raises an unread badge. */
 export async function watchMailbox(
   accessToken: string,
   topicName: string,
 ): Promise<{ historyId: string; expiration: string }> {
   return gapi(accessToken, "/watch", {
     method: "POST",
-    body: JSON.stringify({ topicName, labelIds: ["INBOX", "SENT"], labelFilterAction: "include" }),
+    body: JSON.stringify({
+      topicName,
+      labelIds: ["INBOX", "SENT", "SPAM"],
+      labelFilterAction: "include",
+    }),
   });
 }
 

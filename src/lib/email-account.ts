@@ -208,6 +208,116 @@ export async function ownerForMailbox(email: string): Promise<string | null> {
   return res.rows[0]?.id ?? null;
 }
 
+/**
+ * Record where OUR mail to this contact landed.
+ *
+ * The direction matters and is easy to get backwards. `placement` always means
+ * "mail we sent to this address arrived in their <folder>" — which is the thing
+ * a deliverability test measures, and the thing that decides whether outreach
+ * was ever seen. Where THEIR mail lands in OUR mailbox is a different fact and
+ * is never written here.
+ *
+ * That direction is also why the source is usually manual: Gmail reports labels
+ * for mailboxes we are authorised on, and we are not authorised on a prospect's
+ * mailbox — or on a third-party seed inbox like Instantly's. The one case slid
+ * can read for itself is a test addressed to the connected mailbox, where the
+ * message we sent and the message that arrived are the same message.
+ *
+ * Idempotent — it writes a state, not an event — but it journals a note the
+ * first time a placement CHANGES, so "started landing in spam on the 3rd" stays
+ * readable in the timeline instead of being silently overwritten.
+ */
+export async function applyPlacement(
+  ownerId: string,
+  p: {
+    /** Who we sent to. Matched against an existing card; never creates one. */
+    recipientEmail: string;
+    threadId: string | null;
+    placement: "inbox" | "spam" | "promotions";
+    source: "auto" | "manual";
+  },
+): Promise<{ matched: boolean; changed?: boolean; contactId?: string }> {
+  const id: Identity = { userId: ownerId, role: "member" };
+  return withUser(id, async (client) => {
+    const found = await client.query<{ id: string; placement: string | null }>(
+      `SELECT id, placement FROM contact
+       WHERE owner_id = $1
+         AND (
+           ($2::text IS NOT NULL AND gmail_thread_id = $2)
+           OR (channel = 'email' AND email IS NOT NULL AND lower(email) = lower($3))
+         )
+       ORDER BY (gmail_thread_id = $2) DESC NULLS LAST, last_activity_at DESC
+       LIMIT 1`,
+      [ownerId, p.threadId, p.recipientEmail],
+    );
+    const row = found.rows[0];
+    if (!row) return { matched: false };
+
+    const changed = row.placement !== p.placement;
+    await client.query(
+      `UPDATE contact SET placement = $2, placement_at = now(), placement_source = $3 WHERE id = $1`,
+      [row.id, p.placement, p.source],
+    );
+    if (changed) {
+      // A note rather than a new event kind: the timeline already renders notes,
+      // and this is exactly the sort of thing you want to read there in sequence.
+      await client.query(
+        `INSERT INTO journal_event (contact_id, owner_id, kind, body, via)
+         VALUES ($1, $2, 'note', $3, 'gmail')`,
+        [row.id, ownerId, `Landed in ${p.placement}`],
+      );
+    }
+    return { matched: true, changed, contactId: row.id };
+  });
+}
+
+/**
+ * Their reply was filtered into OUR spam folder.
+ *
+ * Not a placement — the direction is inbound, and writing it into `placement`
+ * would claim the opposite of what happened. It is still worth knowing: a reply
+ * you never saw looks identical to no reply at all, and the card would sit there
+ * quietly going stale.
+ *
+ * Journals a note against an existing card and nothing more: no stage move, no
+ * unread badge, no new card. Deduped on the Gmail message id, because history
+ * replays.
+ */
+export async function noteInboundSpam(
+  ownerId: string,
+  r: { senderEmail: string; threadId: string | null; messageId: string; subject?: string | null },
+): Promise<{ matched: boolean; contactId?: string }> {
+  const id: Identity = { userId: ownerId, role: "member" };
+  return withUser(id, async (client) => {
+    const found = await client.query<{ id: string }>(
+      `SELECT id FROM contact
+       WHERE owner_id = $1
+         AND (
+           ($2::text IS NOT NULL AND gmail_thread_id = $2)
+           OR (channel = 'email' AND email IS NOT NULL AND lower(email) = lower($3))
+         )
+       ORDER BY (gmail_thread_id = $2) DESC NULLS LAST, last_activity_at DESC
+       LIMIT 1`,
+      [ownerId, r.threadId, r.senderEmail],
+    );
+    const contactId = found.rows[0]?.id;
+    if (!contactId) return { matched: false };
+
+    await client.query(
+      `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id, via)
+       VALUES ($1, $2, 'note', $3, $4, 'gmail')
+       ON CONFLICT (owner_id, external_id) DO NOTHING`,
+      [
+        contactId,
+        ownerId,
+        `Their reply was filtered to spam${r.subject ? ` — "${r.subject}"` : ""}`,
+        r.messageId,
+      ],
+    );
+    return { matched: true, contactId };
+  });
+}
+
 export type InboundReply = {
   senderEmail: string;
   threadId: string | null;

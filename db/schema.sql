@@ -512,3 +512,30 @@ WHERE bounce_kind IS NULL
 
 CREATE INDEX IF NOT EXISTS journal_hard_bounce_idx
   ON journal_event (owner_id, occurred_at) WHERE bounce_kind = 'hard';
+
+-- ---------------------------------------------------------------------------
+-- Phase 11 — inbox placement
+-- ---------------------------------------------------------------------------
+-- Where a message to this address actually landed. This is the question a
+-- deliverability test exists to answer, and until now slid had nowhere to put
+-- the answer: it could tell you a send happened, never whether anyone saw it.
+--
+-- Two sources, and the column records which:
+--   'auto'   — Gmail told us. Only possible for a mailbox slid is connected to,
+--              because the API reports labels for authorised mailboxes only.
+--   'manual' — you read it off a report (Instantly's spam test, say) and set it
+--              yourself. This is the path that covers third-party seed inboxes,
+--              which slid fundamentally cannot observe.
+--
+-- NULL means unknown, and must stay distinguishable from 'inbox'. "We never
+-- checked" and "it was delivered" are different facts, and a placement rate
+-- that quietly counts the first as the second is worse than no number at all.
+ALTER TABLE contact ADD COLUMN IF NOT EXISTS placement text
+  CHECK (placement IN ('inbox', 'spam', 'promotions'));
+ALTER TABLE contact ADD COLUMN IF NOT EXISTS placement_at     timestamptz;
+ALTER TABLE contact ADD COLUMN IF NOT EXISTS placement_source text
+  CHECK (placement_source IN ('auto', 'manual'));
+
+-- The deliverability panel counts placements per owner over recent activity.
+CREATE INDEX IF NOT EXISTS contact_placement_idx
+  ON contact (owner_id, placement) WHERE placement IS NOT NULL;

@@ -2,8 +2,8 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useRouter } from "next/navigation";
-import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
-import { ASIDE_COLUMNS, STAGES, asideColumnFor, isNonPipeline, type AsideColumnKey } from "@/lib/types";
+import type { Contact, JournalEvent, OwnerTask, Placement, Stage, TeamMember } from "@/lib/types";
+import { ASIDE_COLUMNS, PLACEMENTS, STAGES, asideColumnFor, isNonPipeline, placementMeta, type AsideColumnKey } from "@/lib/types";
 import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type NotificationItem, type TodayBuckets } from "@/lib/followup";
 import { subscribeToPush, hasLocalPushSubscription } from "./push-client";
 import { useEscape } from "./use-escape";
@@ -310,6 +310,12 @@ export default function Board({
       { next_meeting_at: at ? at.toISOString() : null },
     );
   const setContactTags = (id: string, tags: string[]) => applyPatch(id, { action: "tags", tags }, { tags });
+  const setPlacement = (id: string, placement: Placement | null) =>
+    applyPatch(
+      id,
+      { action: "placement", placement },
+      { placement, placement_source: placement ? "manual" : null },
+    );
 
   async function deleteCard(id: string) {
     if (!canWrite) return;
@@ -631,6 +637,17 @@ export default function Board({
                 <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
                   {relativeTime(c.last_activity_at, now)}
                 </span>
+                {/* The reason this column exists: a seed test is run to find out
+                    exactly this, so it belongs on the tile. */}
+                {c.placement && (
+                  <span
+                    className={styles.placeChip}
+                    style={{ color: placementMeta(c.placement)?.color }}
+                    title={`Landed in ${c.placement}`}
+                  >
+                    {c.placement}
+                  </span>
+                )}
               </div>
               <div className={styles.cardName}>{c.name}</div>
               <div className={styles.cardMeta}>{c.email ?? c.company ?? ""}</div>
@@ -1050,6 +1067,18 @@ export default function Board({
                           />
                         );
                       })()}
+                      {/* A send that reached the spam folder is, for every
+                          practical purpose, a send that didn't happen — so it
+                          shows on the tile rather than only inside the card. */}
+                      {c.placement && c.placement !== "inbox" && (
+                        <span
+                          className={styles.placeChip}
+                          style={{ color: placementMeta(c.placement)?.color }}
+                          title={`Our mail to them landed in ${c.placement}`}
+                        >
+                          {c.placement}
+                        </span>
+                      )}
                       {c.unread ? (
                         <span className={styles.unreadDot} title="Unread reply" />
                       ) : isDueForFollowup(c, now) ? (
@@ -1133,6 +1162,7 @@ export default function Board({
           onUnsnooze={unsnooze}
           onScheduleMeeting={scheduleMeeting}
           onSetTags={setContactTags}
+          onSetPlacement={setPlacement}
           patch={patch}
         />
       )}
@@ -1364,6 +1394,7 @@ function CardExpand({
   onUnsnooze,
   onScheduleMeeting,
   onSetTags,
+  onSetPlacement,
   patch,
 }: {
   contact: Contact;
@@ -1383,6 +1414,7 @@ function CardExpand({
   onUnsnooze: (id: string) => void;
   onScheduleMeeting: (id: string, at: Date | null) => void;
   onSetTags: (id: string, tags: string[]) => void;
+  onSetPlacement: (id: string, p: Placement | null) => void;
   patch: (body: Record<string, unknown>) => Promise<{ contact?: Contact; event?: JournalEvent }>;
 }) {
   const [events, setEvents] = useState<JournalEvent[]>([]);
@@ -1902,6 +1934,32 @@ function CardExpand({
                 >
                   advance stage →
                 </button>
+              </div>
+            )}
+
+            {/* Where our mail to them landed. Only offered for email cards —
+                there is no spam folder on LinkedIn. Clicking the current value
+                clears it: a wrong click must not become a permanent claim. */}
+            {contact.channel === "email" && (
+              <div className={styles.followupRow}>
+                <span className={styles.followupLabel}>landed in</span>
+                {PLACEMENTS.map((p) => (
+                  <button
+                    key={p.key}
+                    className={contact.placement === p.key ? styles.placeBtnOn : styles.placeBtn}
+                    style={contact.placement === p.key ? { borderColor: p.color, color: p.color } : undefined}
+                    onClick={() => onSetPlacement(contact.id, contact.placement === p.key ? null : p.key)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                  {contact.placement
+                    ? contact.placement_source === "auto"
+                      ? "read from gmail"
+                      : "set by you"
+                    : "not known"}
+                </span>
               </div>
             )}
 
