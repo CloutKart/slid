@@ -274,6 +274,10 @@ export type OutboundSend = {
   /** False when the message was a reply / group mail / internal — journal it onto
    *  an existing card, but never create a new one. */
   mayCreate: boolean;
+  /** Tags for a card this creates (see lib/outbound-tags.ts): provenance plus
+   *  test/warmup/internal classification. Only applied on creation — an
+   *  existing card's tags are the user's, not ours to rewrite. */
+  tags?: string[];
 };
 
 /**
@@ -317,10 +321,18 @@ export async function applyOutboundSend(
       const name = recipientDisplayName(s.recipient);
       const company = companyFromEmail(s.recipient.email);
       const ins = await client.query<{ id: string }>(
-        `INSERT INTO contact (owner_id, name, company, channel, stage, email, gmail_thread_id, digest, last_activity_at)
-         VALUES ($1, $2, $3, 'email', 'contacted', $4, $5, $6, now())
+        `INSERT INTO contact (owner_id, name, company, channel, stage, email, gmail_thread_id, digest, tags, last_activity_at)
+         VALUES ($1, $2, $3, 'email', 'contacted', $4, $5, $6, $7::text[], now())
          RETURNING id`,
-        [ownerId, name, company, s.recipient.email.toLowerCase(), s.threadId, s.subject?.trim() || null],
+        [
+          ownerId,
+          name,
+          company,
+          s.recipient.email.toLowerCase(),
+          s.threadId,
+          s.subject?.trim() || null,
+          s.tags ?? [],
+        ],
       );
       contactId = ins.rows[0].id;
       created = true;

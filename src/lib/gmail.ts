@@ -5,6 +5,7 @@
 // exported for tests.
 
 import { randomBytes } from "node:crypto";
+import { isMachineryAddress } from "@/lib/outbound-tags";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -263,9 +264,13 @@ export function outboundVerdict(msg: ParsedMessage, mailbox: string): OutboundVe
   const recipients = all.filter((r) => {
     if (r.email === mailbox.toLowerCase()) return false; // a note to yourself
     if (domainOf(r.email) === ownDomain) return false; // a colleague
-    return !AUTOMATED_LOCALPARTS.test(r.email.slice(0, r.email.lastIndexOf("@")));
+    if (AUTOMATED_LOCALPARTS.test(r.email.slice(0, r.email.lastIndexOf("@")))) return false;
+    // ESP infrastructure, VERP return-paths, deliverability probes — a machine
+    // talking to a machine. These are a large share of a real Sent folder and
+    // none of them is a person to follow up with.
+    return !isMachineryAddress(r.email);
   });
-  if (recipients.length === 0) return { capture: false, reason: "internal or automated recipients only" };
+  if (recipients.length === 0) return { capture: false, reason: "internal, automated or machinery recipients only" };
 
   return { capture: true, recipients };
 }

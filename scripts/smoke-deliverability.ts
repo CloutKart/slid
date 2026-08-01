@@ -21,7 +21,8 @@ import {
 } from "@/lib/deliverability";
 import { checkSpamRisk } from "@/lib/guardrail";
 import { companyFromEmail } from "@/lib/contact-enrich";
-import { isBounceMessage, parseDeliveryStatus, type ParsedMessage } from "@/lib/gmail";
+import { isBounceMessage, outboundVerdict, parseDeliveryStatus, parseRecipients, type ParsedMessage } from "@/lib/gmail";
+import { isMachineryAddress, tagsForCapturedSend } from "@/lib/outbound-tags";
 import { applyBounce, applyOutboundSend, bounceStats, sentLast24h } from "@/lib/email-account";
 import { addContact, getBoard } from "@/lib/queries";
 import type { AppSession } from "@/lib/session";
@@ -53,6 +54,11 @@ function msg(over: Partial<ParsedMessage>): ParsedMessage {
     calendarNotice: null, deliveryStatus: null, labelIds: ["INBOX"], ...over,
   };
 }
+
+/** A message shaped like one WE sent, for the outboundVerdict checks. */
+const MB = "alice@cloutkart.com";
+const sent = (over: Partial<ParsedMessage>) =>
+  msg({ from: `Alice <${MB}>`, fromEmail: MB, labelIds: ["SENT"], inReplyTo: null, ...over });
 
 const NOW = Date.now();
 const DAY = 86_400_000;
@@ -197,6 +203,66 @@ async function main() {
   check("empty → null", companyFromEmail("") === null && companyFromEmail(null) === null);
   check("bare hostname → null", companyFromEmail("sam@localhost") === null);
   check("IP literal → null", companyFromEmail("sam@192.168.0.1") === null);
+
+  console.log("machinery addresses are skipped, not carded:");
+  // All three came out of a real Sent folder and all three previously read
+  // "WOULD create" — a VERP return-path is not a lead under any filter.
+  check(
+    "HubSpot unsubscribe VERP return-path",
+    isMachineryAddress("1axcmogun3vzc9lg6ijxng83z3yf72ok1vl4l1-rounak=clout-kart.com@bf05x.hubspotemail.net"),
+  );
+  check("mail-tester probe", isMachineryAddress("test-y81qy6pof@srv1.mail-tester.com"));
+  check("any = in the local part is VERP", isMachineryAddress("bounce-abc=x.com@mail.example.com"));
+  check("a long opaque token local part", isMachineryAddress("a1b2c3d4e5f6g7h8i9j0k1l2m3@example.com"));
+  check("sendgrid subdomain", isMachineryAddress("x@em1234.sendgrid.net"));
+  check("unsubscribe@ local part", isMachineryAddress("unsubscribe@example.com"));
+  // The important negatives: real prospects must survive all of the above.
+  check("a real prospect is NOT machinery", !isMachineryAddress("james.c@clearnexttechnologies.com"));
+  check("a gmail prospect is NOT machinery", !isMachineryAddress("oliviacarter1245@gmail.com"));
+  check("a dotted name is NOT machinery", !isMachineryAddress("rounak.srivastava268@nmims.in"));
+  check("a numeric student id is NOT machinery", !isMachineryAddress("1000020309@dit.edu.in"));
+
+  const machineryVerdict = outboundVerdict(
+    sent({ toRecipients: parseRecipients("1axc-r=clout-kart.com@bf05x.hubspotemail.net") }),
+    MB,
+  );
+  check("outboundVerdict refuses to create a card for machinery", machineryVerdict.capture === false);
+
+  console.log("auto-tagging a captured send:");
+  const cfg = {
+    testSubjects: ["on-call reliability at hike", "testing lead generation"],
+    warmupSubjects: ["warmup"],
+    teamDomains: ["clout-kart.com", "tryonepatch.com"],
+  };
+  const tagsOf = (subject: string | null, email: string) =>
+    tagsForCapturedSend({ subject, recipientEmail: email }, cfg);
+
+  check("every captured card is marked as machine-created", tagsOf("anything", "a@x.co").includes("auto"));
+  // The Hike blast: one fixed template across a rotating seed list, so the
+  // SUBJECT is the signal, not the recipients.
+  check(
+    "a configured test subject tags #test",
+    tagsOf("On-call reliability at Hike", "james.c@clearnexttechnologies.com").includes("test"),
+  );
+  check(
+    "…for every recipient of that same template",
+    tagsOf("On-call reliability at Hike", "shepherd@swiftfirstsolutions.com").includes("test"),
+  );
+  check("subject match is case-insensitive", tagsOf("ON-CALL RELIABILITY AT HIKE", "a@x.co").includes("test"));
+  check("a real campaign is NOT tagged test", !tagsOf("3 free AI creatives for Cocokind", "a@x.co").includes("test"));
+  check("warmup subjects tag #warmup", tagsOf("warmup ping", "a@x.co").includes("warmup"));
+  check(
+    "mail to our own domains is tagged internal",
+    tagsOf("Testing Lead Generation LOGS", "shivam@clout-kart.com").includes("internal"),
+  );
+  check(
+    "…and can carry both internal and test",
+    tagsOf("Testing Lead Generation LOGS", "shivam@clout-kart.com").includes("test"),
+  );
+  check("a prospect is not tagged internal", !tagsOf("hello", "james.c@clearnexttechnologies.com").includes("internal"));
+  check("no config → only the provenance tag", tagsForCapturedSend({ subject: "x", recipientEmail: "a@b.co" }, {
+    testSubjects: [], warmupSubjects: [], teamDomains: [],
+  }).join() === "auto");
 
   console.log("reputation meter:");
   const perfectAuth = {

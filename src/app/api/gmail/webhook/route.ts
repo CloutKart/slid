@@ -23,6 +23,7 @@ import {
 import { enrichContact } from "@/lib/ai-enrich";
 import { sendPushToOwner } from "@/lib/push";
 import { authenticatePubSubPush } from "@/lib/pubsub-auth";
+import { tagConfigFromEnv, tagsForCapturedSend } from "@/lib/outbound-tags";
 import type { Identity } from "@/lib/db";
 import type { AppSession } from "@/lib/session";
 
@@ -55,6 +56,7 @@ async function processNotification(note: GmailNotification): Promise<void> {
     throw err;
   }
 
+  const tagConfig = tagConfigFromEnv();
   const matched = new Set<string>();
   // Set when a message couldn't be read for a reason that might succeed later.
   // Only then do we hold the cursor back; see the updateHistoryId call below.
@@ -99,6 +101,9 @@ async function processNotification(note: GmailNotification): Promise<void> {
           snippet: msg.body || msg.snippet,
           subject: msg.subject,
           mayCreate: verdict.capture,
+          // Labels the card so campaign traffic, deliverability seeds and notes
+          // to colleagues stay separable from real pipeline on the board.
+          tags: tagsForCapturedSend({ subject: msg.subject, recipientEmail: recipient.email }, tagConfig),
         }).catch((err) => console.error("applyOutboundSend failed:", err));
       }
       continue;
