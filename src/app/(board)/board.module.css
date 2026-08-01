@@ -1434,3 +1434,46 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   background: var(--accent-soft);
   color: var(--accent);
 }
+
+/* ---- Aside columns -------------------------------------------------------
+   Tests and Personals: real cards that aren't pipeline. A separate row below
+   the funnel, deliberately quieter than a stage column — dimmer, no drop
+   target, no timeline rail — so the eye reads the funnel first. */
+.boardAside {
+  display: flex;
+  gap: 14px;
+  padding: 0 20px 18px;
+  overflow-x: auto;
+  align-items: flex-start;
+  justify-content: safe center;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  padding-top: 14px;
+}
+.asideColumn {
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: 300px;
+  opacity: 0.82;
+}
+.asideColumn:hover { opacity: 1; }
+.asideBlurb {
+  margin: 2px 0 8px;
+  color: var(--fg-faint);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.asideBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 230px;
+  overflow-y: auto;
+}
+/* Flatter than a pipeline card: these are records, not work to be done. */
+.asideCard {
+  cursor: pointer;
+  padding: 8px 10px;
+}
+.asideCard:hover { border-color: var(--fg-faint); }

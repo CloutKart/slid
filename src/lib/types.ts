@@ -9,18 +9,54 @@ export type EventKind = "sent" | "view" | "reply" | "note" | "meeting" | "moved"
 export const STAGES: Stage[] = ["queued", "contacted", "replied", "meeting", "won"];
 
 /**
- * Tags marking a card that isn't real pipeline.
+ * Columns that sit apart from the five-stage funnel.
  *
- * Deliverability seeds and warmup traffic are genuine sends — they count toward
- * sending volume and domain reputation, because mailbox providers see them like
- * any other mail. They are NOT prospects, so they must stay out of the pipeline
- * numbers (stage counts, reply rate, funnel) and out of the follow-up engine,
- * which would otherwise nag you to chase a seed inbox every three days.
+ * These are driven by TAGS, not by `stage`, and that distinction is the point:
+ * a deliverability seed cannot meaningfully be queued → contacted → replied, so
+ * making it a stage would corrupt the pipeline's meaning. A card carrying one of
+ * these tags leaves the funnel entirely and appears here instead — exactly once,
+ * in the first matching column.
+ *
+ * They are genuine sends: they still count toward sending volume, bounce rate
+ * and the reputation meter, because mailbox providers saw them like any other
+ * mail. They are not prospects, so they stay out of the pipeline numbers and out
+ * of the follow-up engine, which would otherwise nag you to chase a seed inbox
+ * every three days.
  */
-export const NON_PIPELINE_TAGS = ["test", "warmup"] as const;
+export const ASIDE_COLUMNS = [
+  {
+    key: "tests",
+    label: "Tests",
+    num: "T1",
+    tags: ["test", "warmup"],
+    blurb: "deliverability seeds & warmup — real sends, not prospects",
+  },
+  {
+    key: "personals",
+    label: "Personals",
+    num: "T2",
+    tags: ["internal"],
+    blurb: "mail to your own team",
+  },
+] as const;
 
+export type AsideColumnKey = (typeof ASIDE_COLUMNS)[number]["key"];
+
+/** Which aside column a card belongs to, or null when it's real pipeline.
+ *  First match wins, so a card tagged both `test` and `internal` — which the
+ *  capture does produce for a test sent to a colleague — lands in Tests. */
+export function asideColumnFor(tags: string[] | null | undefined): AsideColumnKey | null {
+  if (!tags?.length) return null;
+  for (const col of ASIDE_COLUMNS) {
+    if (tags.some((t) => (col.tags as readonly string[]).includes(t))) return col.key;
+  }
+  return null;
+}
+
+/** True when a card is NOT part of the pipeline — it lives in an aside column,
+ *  is excluded from every funnel figure, and never triggers a follow-up nudge. */
 export function isNonPipeline(tags: string[] | null | undefined): boolean {
-  return !!tags?.some((t) => (NON_PIPELINE_TAGS as readonly string[]).includes(t));
+  return asideColumnFor(tags) !== null;
 }
 
 export type Contact = {
@@ -164,7 +200,7 @@ export type Analytics = {
   /** Cards deliberately left OUT of every figure below — deliverability seeds
    *  and warmup traffic. Real sends that affect the domain, but not prospects,
    *  so they're reported separately rather than silently dropped. */
-  excluded: { tests: number; warmups: number; sends: number };
+  excluded: { tests: number; warmups: number; internals: number; sends: number };
   totalContacts: number;
   stageCounts: Record<Stage, number>;
   byChannel: ChannelStat[];

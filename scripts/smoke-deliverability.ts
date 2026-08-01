@@ -26,7 +26,7 @@ import { isMachineryAddress, tagsForCapturedSend } from "@/lib/outbound-tags";
 import { applyBounce, applyOutboundSend, bounceStats, sentLast24h } from "@/lib/email-account";
 import { addContact, getBoard } from "@/lib/queries";
 import { bucketToday, isDueForFollowup } from "@/lib/followup";
-import { isNonPipeline, type Contact } from "@/lib/types";
+import { asideColumnFor, isNonPipeline, type Contact } from "@/lib/types";
 import type { AppSession } from "@/lib/session";
 import type { Identity } from "@/lib/db";
 
@@ -274,6 +274,17 @@ async function main() {
     gmail_thread_id: null, linkedin_url: null, snooze_until: null,
     next_meeting_at: null, next_meeting_link: null, tags,
   });
+  console.log("board column routing:");
+  check("a seed goes to the Tests column", asideColumnFor(["auto", "test"]) === "tests");
+  check("warmup shares the Tests column", asideColumnFor(["auto", "warmup"]) === "tests");
+  check("internal mail goes to Personals", asideColumnFor(["auto", "internal"]) === "personals");
+  // The capture produces exactly this for a test sent to a colleague. It must
+  // land in ONE column, and Tests is the more specific reason it isn't pipeline.
+  check("test + internal lands in Tests, not both", asideColumnFor(["auto", "test", "internal"]) === "tests");
+  check("a real prospect stays in the funnel", asideColumnFor(["auto"]) === null);
+  check("an untagged card stays in the funnel", asideColumnFor([]) === null && asideColumnFor(null) === null);
+  check("a hand-added tag doesn't move a card", asideColumnFor(["lisbon", "warm"]) === null);
+
   check("a #test card is non-pipeline", isNonPipeline(["auto", "test"]));
   check("a #warmup card is non-pipeline", isNonPipeline(["auto", "warmup"]));
   check("a plain auto-created card is still pipeline", !isNonPipeline(["auto"]));
@@ -282,6 +293,7 @@ async function main() {
   check("a real card that stale IS due", isDueForFollowup(seedCard(["auto"]), NOW));
   check("…but a seed never nags", !isDueForFollowup(seedCard(["auto", "test"]), NOW));
   check("…nor does warmup", !isDueForFollowup(seedCard(["auto", "warmup"]), NOW));
+  check("…nor internal team mail", !isDueForFollowup(seedCard(["auto", "internal"]), NOW));
   const buckets = bucketToday(
     [seedCard(["auto"]), { ...seedCard(["auto", "test"]), id: "t" }, { ...seedCard(["auto", "test"]), id: "u", unread: true }],
     NOW,

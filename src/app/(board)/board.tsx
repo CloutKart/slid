@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
-import { STAGES } from "@/lib/types";
+import { ASIDE_COLUMNS, STAGES, asideColumnFor, isNonPipeline } from "@/lib/types";
 import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type NotificationItem, type TodayBuckets } from "@/lib/followup";
 import { subscribeToPush, hasLocalPushSubscription } from "./push-client";
 import { useEscape } from "./use-escape";
@@ -804,6 +804,9 @@ export default function Board({
             const items = contacts.filter(
               (c) =>
                 c.stage === stage &&
+                // Seeds, warmup and internal mail have their own row below —
+                // each card appears exactly once, and the funnel stays a funnel.
+                !isNonPipeline(c.tags) &&
                 !isSnoozed(c, now) &&
                 (!tagFilter || (c.tags ?? []).includes(tagFilter)) &&
                 (!healthFilter || relationshipHealth(c, now) === healthFilter),
@@ -901,6 +904,54 @@ export default function Board({
           );
           })}
         </div>
+
+        {/* Everything that isn't pipeline, in its own row. Tag-driven rather
+            than stage-driven: a seed inbox can't be "queued then replied", so
+            these sit apart from the funnel instead of extending it. */}
+        {(() => {
+          const asideItems = ASIDE_COLUMNS.map((col) => ({
+            col,
+            items: contacts.filter(
+              (c) =>
+                asideColumnFor(c.tags) === col.key &&
+                !isSnoozed(c, now) &&
+                (!tagFilter || (c.tags ?? []).includes(tagFilter)),
+            ),
+          })).filter((x) => x.items.length > 0);
+          if (asideItems.length === 0) return null;
+          return (
+            <div className={styles.boardAside}>
+              {asideItems.map(({ col, items }) => (
+                <section key={col.key} className={styles.asideColumn}>
+                  <div className={styles.columnHead}>
+                    <span className={styles.columnNum}>{col.num}</span>
+                    <span className={styles.columnLabel}>{col.label}</span>
+                    <span className={styles.columnCount}>{items.length}</span>
+                  </div>
+                  <p className={styles.asideBlurb}>{col.blurb}</p>
+                  <div className={styles.asideBody}>
+                    {items.map((c) => (
+                      <article
+                        key={c.id}
+                        className={`${styles.card} ${styles.asideCard}`}
+                        onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
+                      >
+                        <div className={styles.cardTop}>
+                          <span className="tag tag--email">mail</span>
+                          <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                            {relativeTime(c.last_activity_at, now)}
+                          </span>
+                        </div>
+                        <div className={styles.cardName}>{c.name}</div>
+                        <div className={styles.cardMeta}>{c.email ?? c.company ?? ""}</div>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          );
+        })()}
       </>
       ) : view === "today" ? (
         <TodayView buckets={today} canWrite={canWrite} now={now} onOpen={openCard} onSnooze={snooze} />

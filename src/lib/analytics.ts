@@ -10,10 +10,10 @@ import { STAGES } from "@/lib/types";
 // deliverability panel, and they affect domain reputation. They are not
 // prospects, so every pipeline figure below excludes them. Kept as one constant
 // rather than repeated inline, so a new query can't quietly forget it.
-const PIPELINE_ONLY = `NOT (tags && ARRAY['test','warmup']::text[])`;
-const PIPELINE_ONLY_C = `NOT (c.tags && ARRAY['test','warmup']::text[])`;
+const PIPELINE_ONLY = `NOT (tags && ARRAY['test','warmup','internal']::text[])`;
+const PIPELINE_ONLY_C = `NOT (c.tags && ARRAY['test','warmup','internal']::text[])`;
 /** journal_event has no tags of its own; scope it through its contact. */
-const PIPELINE_EVENT = `EXISTS (SELECT 1 FROM contact pc WHERE pc.id = journal_event.contact_id AND NOT (pc.tags && ARRAY['test','warmup']::text[]))`;
+const PIPELINE_EVENT = `EXISTS (SELECT 1 FROM contact pc WHERE pc.id = journal_event.contact_id AND NOT (pc.tags && ARRAY['test','warmup','internal']::text[]))`;
 
 export async function getAnalytics(session: AppSession, ownerId: string): Promise<Analytics> {
   return withUser(identity(session), async (client) => {
@@ -99,7 +99,7 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
               count(j.*) FILTER (WHERE j.kind = 'reply')::int AS replies
        FROM weeks w
        LEFT JOIN journal_event j ON date_trunc('week', j.occurred_at) = w.wk AND j.owner_id = $1
-         AND EXISTS (SELECT 1 FROM contact pc WHERE pc.id = j.contact_id AND NOT (pc.tags && ARRAY['test','warmup']::text[]))
+         AND EXISTS (SELECT 1 FROM contact pc WHERE pc.id = j.contact_id AND NOT (pc.tags && ARRAY['test','warmup','internal']::text[]))
        GROUP BY w.wk ORDER BY w.wk`,
       [ownerId],
     );
@@ -112,26 +112,33 @@ export async function getAnalytics(session: AppSession, ownerId: string): Promis
     // What the pipeline figures above deliberately leave out. Reported rather
     // than hidden: a card silently missing from the funnel is confusing, and
     // "47 prospects + 12 test sends" is more honest than either number alone.
-    const excludedRes = await client.query<{ tests: number; warmups: number; sends: number }>(
+    const excludedRes = await client.query<{ tests: number; warmups: number; internals: number; sends: number }>(
       `SELECT
          count(*) FILTER (WHERE 'test'   = ANY(tags))::int AS tests,
          count(*) FILTER (WHERE 'warmup' = ANY(tags))::int AS warmups,
+         count(*) FILTER (WHERE NOT (tags && ARRAY['test','warmup']::text[])
+                            AND 'internal' = ANY(tags))::int AS internals,
          (SELECT count(*)::int FROM journal_event je
            WHERE je.owner_id = $1 AND je.kind = 'sent' AND je.via = 'gmail'
              AND EXISTS (SELECT 1 FROM contact tc
                          WHERE tc.id = je.contact_id
-                           AND tc.tags && ARRAY['test','warmup']::text[])) AS sends
+                           AND tc.tags && ARRAY['test','warmup','internal']::text[])) AS sends
        FROM contact
-       WHERE owner_id = $1 AND tags && ARRAY['test','warmup']::text[]`,
+       WHERE owner_id = $1 AND tags && ARRAY['test','warmup','internal']::text[]`,
       [ownerId],
     );
-    const ex = excludedRes.rows[0] ?? { tests: 0, warmups: 0, sends: 0 };
+    const ex = excludedRes.rows[0] ?? { tests: 0, warmups: 0, internals: 0, sends: 0 };
 
     const reached = byChannel.reduce((sum, c) => sum + c.reached, 0);
     const won = stageCounts.won;
 
     return {
-      excluded: { tests: Number(ex.tests), warmups: Number(ex.warmups), sends: Number(ex.sends) },
+      excluded: {
+        tests: Number(ex.tests),
+        warmups: Number(ex.warmups),
+        internals: Number(ex.internals),
+        sends: Number(ex.sends),
+      },
       totalContacts,
       stageCounts,
       byChannel,
