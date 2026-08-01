@@ -1436,30 +1436,39 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
 }
 
 /* ---- Aside columns -------------------------------------------------------
-   Tests and Personals: real cards that aren't pipeline. A separate row below
-   the funnel, deliberately quieter than a stage column — dimmer, no drop
-   target, no timeline rail — so the eye reads the funnel first. */
-.boardAside {
-  display: flex;
-  gap: 14px;
-  padding: 0 20px 18px;
-  overflow-x: auto;
-  align-items: flex-start;
-  justify-content: safe center;
-  border-top: 1px solid var(--border);
-  margin-top: 4px;
-  padding-top: 14px;
-}
+   Tests and Personals: real cards that aren't pipeline. They bookend the funnel
+   — Tests hard left, Personals hard right — separated from the five stages by a
+   wide gap and a hairline, so the row still reads as "funnel", with these two
+   standing outside it rather than extending it.
+
+   Quieter than a stage column by design: narrower, no panel fill, dimmed until
+   hovered, no drop target and no timeline rail. */
 .asideColumn {
-  display: flex;
-  flex-direction: column;
-  min-width: 240px;
-  max-width: 300px;
-  opacity: 0.82;
+  flex: 0 0 244px;
+  background: transparent;
+  border-color: var(--border-soft);
+  opacity: 0.72;
+  position: relative;
+  transition: opacity 0.15s;
 }
 .asideColumn:hover { opacity: 1; }
+/* The gap, plus a hairline sitting in the middle of it. */
+.asideLeft { margin-right: 32px; }
+.asideRight { margin-left: 32px; }
+.asideLeft::after,
+.asideRight::before {
+  content: "";
+  position: absolute;
+  top: 10%;
+  bottom: 10%;
+  width: 1px;
+  background: var(--border);
+}
+.asideLeft::after { right: -23px; }
+.asideRight::before { left: -23px; }
 .asideBlurb {
-  margin: 2px 0 8px;
+  margin: 0;
+  padding: 8px 12px 0;
   color: var(--fg-faint);
   font-size: 10px;
   line-height: 1.4;
@@ -1468,8 +1477,18 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 230px;
+  padding: 10px 12px 12px;
   overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+/* On a narrow screen the row already scrolls, so the wide gap costs swipes
+   without buying separation. Fall back to the ordinary column spacing. */
+@media (max-width: 720px) {
+  .asideLeft { margin-right: 0; }
+  .asideRight { margin-left: 0; }
+  .asideLeft::after,
+  .asideRight::before { display: none; }
 }
 /* Flatter than a pipeline card: these are records, not work to be done. */
 .asideCard {

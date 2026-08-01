@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import type { Contact, JournalEvent, OwnerTask, Stage, TeamMember } from "@/lib/types";
-import { ASIDE_COLUMNS, STAGES, asideColumnFor, isNonPipeline } from "@/lib/types";
+import { ASIDE_COLUMNS, STAGES, asideColumnFor, isNonPipeline, type AsideColumnKey } from "@/lib/types";
 import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnoozed, relationshipHealth, todayCount, type Health, type NotificationItem, type TodayBuckets } from "@/lib/followup";
 import { subscribeToPush, hasLocalPushSubscription } from "./push-client";
 import { useEscape } from "./use-escape";
@@ -511,6 +511,59 @@ export default function Board({
 
   const openContact = contacts.find((c) => c.id === openId) ?? null;
 
+  /**
+   * One of the non-pipeline columns, rendered inside the funnel row but set
+   * apart from it — Tests on the far left, Personals on the far right, each
+   * separated by a gap and a hairline.
+   *
+   * Always rendered, even at zero, so the funnel keeps a fixed position on the
+   * board; a column that appears and disappears shifts everything sideways.
+   * Deliberately quieter than a stage column — no drop target, no timeline rail
+   * — because these cards are records of sends, not work to be picked up.
+   */
+  function renderAside(key: AsideColumnKey, side: "left" | "right") {
+    const col = ASIDE_COLUMNS.find((c) => c.key === key)!;
+    const items = contacts.filter(
+      (c) =>
+        asideColumnFor(c.tags) === key &&
+        !isSnoozed(c, now) &&
+        (!tagFilter || (c.tags ?? []).includes(tagFilter)),
+    );
+    return (
+      <section
+        key={col.key}
+        className={`${styles.column} ${styles.asideColumn} ${
+          side === "left" ? styles.asideLeft : styles.asideRight
+        }`}
+      >
+        <div className={styles.columnHead}>
+          <span className={styles.columnNum}>{col.num}</span>
+          <span className={styles.columnLabel}>{col.label}</span>
+          <span className={styles.columnCount}>{items.length}</span>
+        </div>
+        <p className={styles.asideBlurb}>{col.blurb}</p>
+        <div className={styles.asideBody}>
+          {items.map((c) => (
+            <article
+              key={c.id}
+              className={`${styles.card} ${styles.asideCard}`}
+              onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
+            >
+              <div className={styles.cardTop}>
+                <span className="tag tag--email">mail</span>
+                <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
+                  {relativeTime(c.last_activity_at, now)}
+                </span>
+              </div>
+              <div className={styles.cardName}>{c.name}</div>
+              <div className={styles.cardMeta}>{c.email ?? c.company ?? ""}</div>
+            </article>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <div className={styles.shell}>
       <header className={styles.header}>
@@ -799,6 +852,7 @@ export default function Board({
           ))}
         </div>
         <div className={styles.board} ref={boardRef}>
+          {renderAside("tests", "left")}
           {STAGES.map((stage) => {
             const meta = STAGE_META[stage];
             const items = contacts.filter(
@@ -903,55 +957,8 @@ export default function Board({
             </section>
           );
           })}
+          {renderAside("personals", "right")}
         </div>
-
-        {/* Everything that isn't pipeline, in its own row. Tag-driven rather
-            than stage-driven: a seed inbox can't be "queued then replied", so
-            these sit apart from the funnel instead of extending it. */}
-        {(() => {
-          const asideItems = ASIDE_COLUMNS.map((col) => ({
-            col,
-            items: contacts.filter(
-              (c) =>
-                asideColumnFor(c.tags) === col.key &&
-                !isSnoozed(c, now) &&
-                (!tagFilter || (c.tags ?? []).includes(tagFilter)),
-            ),
-          })).filter((x) => x.items.length > 0);
-          if (asideItems.length === 0) return null;
-          return (
-            <div className={styles.boardAside}>
-              {asideItems.map(({ col, items }) => (
-                <section key={col.key} className={styles.asideColumn}>
-                  <div className={styles.columnHead}>
-                    <span className={styles.columnNum}>{col.num}</span>
-                    <span className={styles.columnLabel}>{col.label}</span>
-                    <span className={styles.columnCount}>{items.length}</span>
-                  </div>
-                  <p className={styles.asideBlurb}>{col.blurb}</p>
-                  <div className={styles.asideBody}>
-                    {items.map((c) => (
-                      <article
-                        key={c.id}
-                        className={`${styles.card} ${styles.asideCard}`}
-                        onClick={(e) => openCard(c.id, e.currentTarget.getBoundingClientRect())}
-                      >
-                        <div className={styles.cardTop}>
-                          <span className="tag tag--email">mail</span>
-                          <span className={styles.cardMeta} style={{ marginBottom: 0 }}>
-                            {relativeTime(c.last_activity_at, now)}
-                          </span>
-                        </div>
-                        <div className={styles.cardName}>{c.name}</div>
-                        <div className={styles.cardMeta}>{c.email ?? c.company ?? ""}</div>
-                      </article>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          );
-        })()}
       </>
       ) : view === "today" ? (
         <TodayView buckets={today} canWrite={canWrite} now={now} onOpen={openCard} onSnooze={snooze} />
