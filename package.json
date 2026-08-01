@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "db:migrate": "tsx scripts/apply-schema.ts",
     "db:apply": "tsx scripts/apply-schema.ts --seed",
-    "db:rls-test": "tsx scripts/rls-test.ts"
+    "db:rls-test": "tsx scripts/rls-test.ts",
+    "retag": "tsx scripts/retag-captured.ts"
   },
   "dependencies": {
     "@types/web-push": "^3.6.4",
