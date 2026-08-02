@@ -194,7 +194,7 @@ export default function Board({
   const [overStage, setOverStage] = useState<Stage | null>(null);
   const [gmail, setGmail] = useState<GmailStatus | null>(null);
   const [gmailBusy, setGmailBusy] = useState(false);
-  const [view, setView] = useState<"board" | "today" | "tasks" | "stats">("today");
+  const [view, setView] = useState<"board" | "today" | "tasks" | "stats">("board");
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
   const [showImport, setShowImport] = useState(false);
