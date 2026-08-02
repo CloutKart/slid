@@ -54,6 +54,16 @@ export default async function SignInPage() {
           Sign in with any Google account.
         </p>
 
+        {/* Says why it's missing, but only off production: a stranger has no
+            business learning that a PIN door exists, while the person deploying
+            has every business knowing why it vanished. */}
+        {!observerEnabled() && process.env.NODE_ENV !== "production" && (
+          <p style={{ color: "var(--fg-faint)", fontSize: 11, marginTop: 14 }}>
+            observer mode is off — set OBSERVER_PINS (e.g.{" "}
+            <code>clout-kart.com:2907,tryonepatch.com:1404</code>) and restart.
+          </p>
+        )}
+
         {/* Only offered when OBSERVER_PINS is configured — a door that opens
             onto a locked room is worse than no door. */}
         {observerEnabled() && (
