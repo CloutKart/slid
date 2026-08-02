@@ -104,13 +104,18 @@ export async function clearWatch(id: Identity): Promise<void> {
  * also use kind='sent' — don't inflate it. Includes sends slid didn't make:
  * anything Instantly puts through the same mailbox is captured from SENT.
  */
-export async function sentLast24h(id: Identity): Promise<number> {
+export async function sentLast24h(id: Identity, ownerId?: string): Promise<number> {
+  const owner = ownerId ?? id.userId;
   return withUser(id, async (client) => {
+    // `owner` may be someone else's board — a founder, an org peer or an
+    // observer looking at it. No extra check is needed here: journal_event's
+    // read policy already decides, so asking about a board you may not read
+    // returns 0 rather than someone else's volume.
     const res = await client.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM journal_event
        WHERE owner_id = $1 AND kind = 'sent' AND via = 'gmail'
          AND occurred_at >= now() - interval '24 hours'`,
-      [id.userId],
+      [owner],
     );
     return res.rows[0]?.n ?? 0;
   });
@@ -122,7 +127,9 @@ export async function sentLast24h(id: Identity): Promise<number> {
  *  repeat hard-bounce events for the same address. */
 export async function bounceStats(
   id: Identity,
+  ownerId?: string,
 ): Promise<{ bounced: number; sent: number; replied: number }> {
+  const owner = ownerId ?? id.userId;
   return withUser(id, async (client) => {
     // Replies ride along in the same query rather than a second round-trip:
     // engagement is a genuine positive reputation signal (mailbox providers
@@ -138,7 +145,7 @@ export async function bounceStats(
          (SELECT count(*)::int FROM journal_event
            WHERE owner_id = $1 AND kind = 'reply'
              AND occurred_at >= now() - interval '30 days') AS replied`,
-      [id.userId],
+      [owner],
     );
     return res.rows[0] ?? { bounced: 0, sent: 0, replied: 0 };
   });

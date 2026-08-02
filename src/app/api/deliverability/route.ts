@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireSession, requireWriter, AuthError, ReadOnlyError } from "@/lib/session";
+import { requireSession, requireWriter, resolveViewOwner, AuthError, ReadOnlyError } from "@/lib/session";
 import { bounceStats, getEmailAccount, getWarmupState, sentLast24h, setWarmupState } from "@/lib/email-account";
 import { checkDomainAuth } from "@/lib/dns-auth";
+import { listTeam } from "@/lib/queries";
 import {
   bounceLevel,
   dailyCapFor,
@@ -19,10 +20,22 @@ import type { Identity } from "@/lib/db";
 //      the mailbox in the last 24h, and the bounce rate.
 // PUT  /api/deliverability — record when warmup started / the steady ceiling.
 //
-// Strictly own-mailbox: this reads email_account, which is own-only at the RLS
-// level with no founder or org-peer override (a colleague's pipeline is
-// oversight; their mailbox is not). So there is no `owner` parameter here,
-// unlike the board and analytics routes.
+// Two scopes, and the difference is a security boundary rather than a
+// convenience:
+//
+//   own      — the caller's own mailbox. Everything, including warmup dates and
+//              Gmail watch state, which live on email_account.
+//   observed — someone else's board (founder, org peer, or a PIN observer).
+//              email_account stays own-only at the RLS level and is NOT read
+//              here: a colleague's pipeline is oversight, their mailbox is not,
+//              and that table holds their encrypted Gmail tokens.
+//
+// An observed scope is still worth showing, because most of what decides a
+// domain's reputation does not come from the mailbox at all: DNS authentication
+// comes from the domain, and volume, bounces and engagement come from
+// journal_event, which the viewer can already read. What is genuinely invisible
+// — warmup progress and watch health — is reported as unknown rather than
+// guessed, and the meter already re-normalises around components with no data.
 //
 // Everything returned is ADVISORY. Nothing in the app blocks a send on it.
 
@@ -30,9 +43,17 @@ const getSchema = z.object({
   // DNS is cached for an hour in lib/dns-auth. Require an explicit, narrow
   // opt-in before doing a new lookup so normal stats-page visits stay cheap.
   refresh: z.literal("1").optional(),
+  // guid, not uuid: z.uuid() enforces RFC-4122 version bits, which rejects
+  // perfectly valid identifiers that weren't minted by gen_random_uuid() —
+  // the seeded fixtures among them. All this needs to guarantee is that a
+  // well-formed id reaches SQL rather than something that would raise there.
+  owner: z.guid().optional(),
 }).strict();
 
-type CaptureStatus = "active" | "expired" | "not_enabled";
+// "unknown" is the observed case: the watch may well be healthy, we simply
+// cannot see it from here. Saying "not enabled" instead would be a claim about
+// someone else's mailbox that we have no basis for.
+type CaptureStatus = "active" | "expired" | "not_enabled" | "unknown";
 
 function captureStatus(watchExpiration: string | null): CaptureStatus {
   if (!watchExpiration) return "not_enabled";
@@ -56,17 +77,36 @@ export async function GET(req: Request): Promise<NextResponse> {
     const session = await requireSession();
     const id: Identity = { userId: session.userId, role: session.role };
     const query = getSchema.parse(Object.fromEntries(new URL(req.url).searchParams));
+    const owner = resolveViewOwner(session, query.owner ?? null);
+    const own = owner === session.userId;
 
-    const account = await getEmailAccount(id);
-    if (!account?.email) {
-      return NextResponse.json({ connected: false });
+    // Whose mailbox address (for the domain) and warmup state we may read.
+    let mailbox: string | null = null;
+    let warmup: { warmupStartedAt: string | null; plateau: number | null } = {
+      warmupStartedAt: null,
+      plateau: null,
+    };
+    let capture: CaptureStatus = "unknown";
+    let watchExpiration: string | null = null;
+
+    if (own) {
+      const account = await getEmailAccount(id);
+      if (!account?.email) return NextResponse.json({ connected: false });
+      mailbox = account.email;
+      warmup = await getWarmupState(id);
+      watchExpiration = account.watchExpiration;
+      capture = captureStatus(account.watchExpiration);
+    } else {
+      // The domain comes from the roster, not from their mailbox row. listTeam
+      // is already the audited guard for "whose boards may this caller open",
+      // so an owner who isn't on it gets nothing — and nothing is read from
+      // email_account on this path at all.
+      const member = (await listTeam(session)).find((m) => m.id === owner);
+      if (!member?.email) return NextResponse.json({ connected: false });
+      mailbox = member.email;
     }
 
-    const [warmup, sent, bounces] = await Promise.all([
-      getWarmupState(id),
-      sentLast24h(id),
-      bounceStats(id),
-    ]);
+    const [sent, bounces] = await Promise.all([sentLast24h(id, owner), bounceStats(id, owner)]);
 
     const plateau = warmup.plateau ?? DEFAULT_PLATEAU;
     const now = Date.now();
@@ -74,7 +114,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 
     // DNS is a network call and the slowest part; a failure here must not take
     // the whole panel down, since the volume numbers are useful on their own.
-    const domain = account.email.slice(account.email.lastIndexOf("@") + 1);
+    const domain = mailbox.slice(mailbox.lastIndexOf("@") + 1);
     const auth = await checkDomainAuth(domain, "google", { bypassCache: query.refresh === "1" }).catch((err) => {
       console.error("dns auth check failed:", err);
       return null;
@@ -82,15 +122,16 @@ export async function GET(req: Request): Promise<NextResponse> {
 
     return NextResponse.json({
       connected: true,
-      mailbox: account.email,
+      scope: own ? "own" : "observed",
+      // Only ever the caller's OWN connected mailbox. On an observed board the
+      // address behind `domain` is their login, not a confirmed mailbox, and
+      // reporting it as one would state something we did not check.
+      mailbox: own ? mailbox : null,
       domain,
       auth,
       // Sent-mail volume and bounce capture depend on the Gmail watch. Make a
       // stale or missing watch visible next to those otherwise healthy stats.
-      capture: {
-        status: captureStatus(account.watchExpiration),
-        expiration: account.watchExpiration,
-      },
+      capture: { status: capture, expiration: watchExpiration },
       warmup: {
         startedAt: warmup.warmupStartedAt,
         plateau,
@@ -107,7 +148,7 @@ export async function GET(req: Request): Promise<NextResponse> {
         volume: volumeStatus(sent, cap),
         bounces,
         replied: bounces.replied,
-        captureStatus: captureStatus(account.watchExpiration),
+        captureStatus: capture,
       }),
     });
   } catch (err) {

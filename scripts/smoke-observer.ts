@@ -10,6 +10,7 @@
  */
 import { ensureObserverUser, parseObserverPins, verifyPin } from "@/lib/observer";
 import { listTeam } from "@/lib/queries";
+import { bounceStats, sentLast24h } from "@/lib/email-account";
 import { resolveViewOwner, type AppSession } from "@/lib/session";
 import { pool } from "@/lib/db";
 
@@ -115,6 +116,20 @@ async function main() {
 
     check("may name any owner (RLS then decides)", resolveViewOwner(session, ALICE) === ALICE);
     check("falls back to itself when none is named", resolveViewOwner(session, null) === a.id);
+
+    // What the deliverability panel runs on when observing someone: both read
+    // journal_event, which an observer may read, and neither touches
+    // email_account, which stays own-only.
+    const ident = { userId: a.id, role: "observer" as const };
+    const own = { userId: ALICE, role: "member" as const };
+    const [obsSent, ownSent] = [await sentLast24h(ident, ALICE), await sentLast24h(own)];
+    check("sees the same 24h volume the owner does", obsSent === ownSent);
+    const [obsB, ownB] = [await bounceStats(ident, ALICE), await bounceStats(own)];
+    check("sees the same 30d bounce/reply counts", obsB.sent === ownB.sent && obsB.bounced === ownB.bounced);
+
+    // The other org stays invisible through the very same call.
+    check("but sees nothing of the other org", (await sentLast24h(ident, CAROL)) === 0);
+    check("and no bounce data for it either", (await bounceStats(ident, CAROL)).sent === 0);
   }
 
   console.log(failures === 0 ? "\n✓ observer smoke passed" : `\n✗ ${failures} check(s) failed`);

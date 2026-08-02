@@ -28,7 +28,7 @@ function Kpi({ label, value, sub, accent }: { label: string; value: string; sub?
 }
 
 type AuthCheckView = { status: "pass" | "warn" | "fail"; record: string | null; problem: string; advice: string };
-type CaptureHealth = { status: "active" | "expired" | "not_enabled"; expiration: string | null };
+type CaptureHealth = { status: "active" | "expired" | "not_enabled" | "unknown"; expiration: string | null };
 type AnalyticsWithExcluded = Analytics & { excluded?: { tests: number; warmups: number; sends: number } };
 
 type Deliverability = {
@@ -37,6 +37,9 @@ type Deliverability = {
   domain?: string;
   auth?: { spf: AuthCheckView; dkim: AuthCheckView; dmarc: AuthCheckView; checkedAt?: string | null } | null;
   capture?: CaptureHealth;
+  /** "observed" means someone else's board: everything derived from their
+   *  mailbox row (warmup, watch health) is unavailable by design. */
+  scope?: "own" | "observed";
   warmup?: { label: string; cap: number; plateau?: number; startedAt: string | null; day: number | null };
   volume?: { level: "ok" | "near" | "over"; sent: number; cap: number; label: string };
   bounces?: { bounced: number; sent: number; replied?: number; rate: number; level: "ok" | "near" | "over" };
@@ -57,7 +60,7 @@ const BAND_COLOR: Record<ReputationBand, string> = {
  * interrogate gets ignored the first time it disagrees with intuition. A
  * component with no data yet reads "—", never a passing mark.
  */
-function ReputationMeter({ rep }: { rep: Reputation }) {
+function ReputationMeter({ rep, observed }: { rep: Reputation; observed: boolean }) {
   const color = BAND_COLOR[rep.band];
   return (
     <div className={styles.repMeter}>
@@ -86,7 +89,9 @@ function ReputationMeter({ rep }: { rep: Reputation }) {
             Say so rather than presenting a confident number built on stale data. */}
         {rep.confidence === "partial" && (
           <span className={styles.repPartial}>
-            partial — the Gmail watch isn&apos;t active, so volume and bounce figures may be incomplete
+            {observed
+              ? "partial — warmup and watch health live on their mailbox, which isn't visible from here"
+              : "partial — the Gmail watch isn't active, so volume and bounce figures may be incomplete"}
           </span>
         )}
       </div>
@@ -167,8 +172,10 @@ function readableTime(value: string | null | undefined): string | null {
   return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-async function getDeliverability(refresh = false): Promise<Deliverability | null> {
-  const res = await fetch(refresh ? "/api/deliverability?refresh=1" : "/api/deliverability");
+async function getDeliverability(owner: string, refresh = false): Promise<Deliverability | null> {
+  const qs = new URLSearchParams({ owner });
+  if (refresh) qs.set("refresh", "1");
+  const res = await fetch(`/api/deliverability?${qs}`);
   return res.ok ? (res.json() as Promise<Deliverability>) : null;
 }
 
@@ -207,9 +214,13 @@ function CaptureRow({ capture }: { capture?: CaptureHealth }) {
     ? `Gmail capture is live${expiration ? ` · watch ends ${expiration}` : ""}`
     : status === "expired"
       ? `Gmail watch expired${expiration ? ` ${expiration}` : ""} · sent and reply counts may be stale`
-      : capture
-        ? "Gmail watch is not enabled · sent and reply counts may be incomplete"
-        : "Gmail watch status is unavailable";
+      // "unknown" is not "off": watch health lives on their mailbox row, which
+      // stays private. Claiming it is disabled would be inventing a fact.
+      : status === "unknown"
+        ? "watch health is on their mailbox, which isn't visible from here · counts may be incomplete"
+        : capture
+          ? "Gmail watch is not enabled · sent and reply counts may be incomplete"
+          : "Gmail watch status is unavailable";
 
   return (
     <div className={styles.statRow} style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
@@ -217,7 +228,7 @@ function CaptureRow({ capture }: { capture?: CaptureHealth }) {
       <span
         style={{ width: 76, fontSize: 12, fontWeight: 600, color: active ? STATUS_COLOR.ok : STATUS_COLOR.near }}
       >
-        {active ? "active" : status === "expired" ? "expired" : "off"}
+        {active ? "active" : status === "expired" ? "expired" : status === "unknown" ? "—" : "off"}
       </span>
       <span style={{ flex: 1, minWidth: 200, fontSize: 12, color: "var(--fg-dim)" }}>{copy}</span>
     </div>
@@ -237,11 +248,12 @@ export default function AnalyticsView({ owner }: { owner: string }) {
     setPlateau(deliverability.warmup?.plateau != null ? String(deliverability.warmup.plateau) : "");
   }
 
-  // Own-mailbox only — the route has no `owner` parameter, since email_account
-  // is own-only at the RLS level with no founder or org-peer override.
+  // Follows the board being viewed. On someone else's board the route returns
+  // the "observed" scope: DNS, volume and bounces, but nothing read from their
+  // mailbox row.
   useEffect(() => {
     let active = true;
-    getDeliverability()
+    getDeliverability(owner)
       .then((x) => {
         if (!active || !x) return;
         setD(x);
@@ -251,7 +263,10 @@ export default function AnalyticsView({ owner }: { owner: string }) {
     return () => {
       active = false;
     };
-  }, []);
+    // Refetches when the viewed board changes — the panel now describes THAT
+    // board's domain, so leaving it stale would attribute one team's
+    // reputation to another.
+  }, [owner]);
   useEffect(() => {
     let active = true;
     fetch(`/api/analytics?owner=${owner}`)
@@ -266,7 +281,7 @@ export default function AnalyticsView({ owner }: { owner: string }) {
   async function refreshDeliverability() {
     setRefreshing(true);
     try {
-      const next = await getDeliverability(true);
+      const next = await getDeliverability(owner, true);
       if (next) setD(next);
     } finally {
       setRefreshing(false);
@@ -295,7 +310,7 @@ export default function AnalyticsView({ owner }: { owner: string }) {
       });
       if (!res.ok) throw new Error("Could not save warmup settings");
 
-      const next = await getDeliverability();
+      const next = await getDeliverability(owner);
       if (next) {
         setD(next);
         syncWarmupFields(next);
@@ -335,7 +350,7 @@ export default function AnalyticsView({ owner }: { owner: string }) {
             </button>
           </div>
 
-          {d.reputation && <ReputationMeter rep={d.reputation} />}
+          {d.reputation && <ReputationMeter rep={d.reputation} observed={d.scope === "observed"} />}
 
           <div className={styles.kpiGrid} style={{ marginBottom: 10 }}>
             <Kpi
@@ -346,8 +361,14 @@ export default function AnalyticsView({ owner }: { owner: string }) {
             />
             <Kpi
               label="warmup"
-              value={d.warmup?.day != null ? `day ${d.warmup.day}` : "—"}
-              sub={d.warmup?.startedAt ? `ceiling ${d.warmup.cap}/day` : "start date not set"}
+              value={d.scope === "observed" ? "—" : d.warmup?.day != null ? `day ${d.warmup.day}` : "—"}
+              sub={
+                d.scope === "observed"
+                  ? "on their mailbox"
+                  : d.warmup?.startedAt
+                    ? `ceiling ${d.warmup.cap}/day`
+                    : "start date not set"
+              }
             />
             <Kpi
               label="bounce rate"
@@ -365,12 +386,18 @@ export default function AnalyticsView({ owner }: { owner: string }) {
                 color: d.volume.level === "ok" ? "var(--fg-dim)" : STATUS_COLOR[d.volume.level],
               }}
             >
-              {d.warmup?.label} · {d.volume.label}
+              {d.scope === "observed"
+                ? `${d.volume.sent} sent in the last 24h · their ceiling isn't visible, so this is measured against the default of ${d.volume.cap}`
+                : `${d.warmup?.label} · ${d.volume.label}`}
             </div>
           )}
 
           <Placement p={a.placement} />
 
+          {/* Writing to someone else's mailbox settings is not a thing an
+              observer or a colleague may do — the route refuses it, and showing
+              the control anyway would just be a button that always errors. */}
+          {d.scope !== "observed" && (
           <form className={styles.warmupForm} onSubmit={(e) => void saveWarmup(e)}>
             <div className={styles.warmupFormHead}>
               <span className="eyebrow">sending settings</span>
@@ -420,6 +447,7 @@ export default function AnalyticsView({ owner }: { owner: string }) {
               </span>
             </div>
           </form>
+          )}
 
           {d.auth ? (
             <>
