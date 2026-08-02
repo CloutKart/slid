@@ -39,7 +39,7 @@ function fail(err: unknown): NextResponse {
 }
 
 const createSchema = z.object({
-  contactId: z.uuid(),
+  contactId: z.guid(),
   filename: z.string().trim().min(1).max(200),
   mimeType: z.string().trim().min(1).max(120).default("application/octet-stream"),
   size: z.number().int().min(0).max(MAX_ATTACHMENT_BYTES),
@@ -48,7 +48,7 @@ const createSchema = z.object({
 export async function GET(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
-    const contactId = z.uuid().parse(new URL(req.url).searchParams.get("contactId"));
+    const contactId = z.guid().parse(new URL(req.url).searchParams.get("contactId"));
     const rows = await listPendingAttachments(session, contactId);
     // Mint a short-lived signed URL per file so the composer can show a preview.
     // The bucket stays private; the service key never reaches the browser.
@@ -101,7 +101,7 @@ export async function DELETE(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
     requireWriter(session);
-    const id = z.uuid().parse(new URL(req.url).searchParams.get("id"));
+    const id = z.guid().parse(new URL(req.url).searchParams.get("id"));
     const path = await deleteAttachment(session, id);
     if (path) await removeObject(path);
     return NextResponse.json({ ok: true });

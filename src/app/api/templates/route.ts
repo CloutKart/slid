@@ -40,7 +40,7 @@ export async function DELETE(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
     requireWriter(session);
-    const id = z.uuid().parse(new URL(req.url).searchParams.get("id"));
+    const id = z.guid().parse(new URL(req.url).searchParams.get("id"));
     await deleteTemplate(session, id);
     return NextResponse.json({ ok: true });
   } catch (err) {

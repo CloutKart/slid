@@ -6,7 +6,7 @@ import { getContactJournal } from "@/lib/queries";
 export async function GET(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
-    const contactId = z.uuid().parse(new URL(req.url).searchParams.get("contactId"));
+    const contactId = z.guid().parse(new URL(req.url).searchParams.get("contactId"));
     const events = await getContactJournal(session, contactId);
     return NextResponse.json({ events });
   } catch (err) {

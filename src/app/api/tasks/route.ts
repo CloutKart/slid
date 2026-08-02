@@ -15,11 +15,11 @@ function fail(err: unknown): NextResponse {
 }
 
 const addSchema = z.object({
-  contactId: z.uuid(),
+  contactId: z.guid(),
   body: z.string().trim().min(1).max(2000),
   dueAt: z.string().trim().min(1).max(40).nullish(), // date or datetime; a "promise" deadline
 });
-const patchSchema = z.object({ taskId: z.uuid(), done: z.boolean() });
+const patchSchema = z.object({ taskId: z.guid(), done: z.boolean() });
 
 /**
  * Accept a full ISO datetime (what the UI sends) or a bare "YYYY-MM-DD".
@@ -41,7 +41,7 @@ function parseDue(s: string | null | undefined): Date | null {
 export async function GET(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
-    const owner = z.uuid().parse(new URL(req.url).searchParams.get("owner"));
+    const owner = z.guid().parse(new URL(req.url).searchParams.get("owner"));
     const tasks = await listOwnerTasks(session, owner);
     return NextResponse.json({ tasks });
   } catch (err) {

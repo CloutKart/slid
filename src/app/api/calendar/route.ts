@@ -18,7 +18,7 @@ import type { Identity } from "@/lib/db";
 // join link pointed at whichever one was newest.
 
 const schema = z.object({
-  contactId: z.uuid(),
+  contactId: z.guid(),
   title: z.string().trim().min(1).max(300),
   // The AI may return a date ("2026-07-29") or a full datetime — accept both.
   startISO: z.string().trim().min(1).max(40),
@@ -112,7 +112,7 @@ export async function DELETE(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
     requireWriter(session);
-    const contactId = z.uuid().parse(new URL(req.url).searchParams.get("contactId"));
+    const contactId = z.guid().parse(new URL(req.url).searchParams.get("contactId"));
     if (!(await ownsContact(session, contactId))) {
       return NextResponse.json({ error: "forbidden" }, { status: 403 });
     }

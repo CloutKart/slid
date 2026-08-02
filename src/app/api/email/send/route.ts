@@ -25,11 +25,11 @@ import type { Identity } from "@/lib/db";
 // thread. The send is journaled as a `sent` touch.
 
 const schema = z.object({
-  contactId: z.uuid(),
+  contactId: z.guid(),
   to: z.email(),
   subject: z.string().trim().max(400).default(""),
   body: z.string().trim().min(1).max(50_000),
-  attachmentIds: z.array(z.uuid()).max(20).default([]),
+  attachmentIds: z.array(z.guid()).max(20).default([]),
 });
 
 export async function POST(req: Request): Promise<NextResponse> {

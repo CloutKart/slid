@@ -48,7 +48,7 @@ function fail(err: unknown): NextResponse {
 export async function GET(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
-    const contactId = z.uuid().parse(new URL(req.url).searchParams.get("contactId"));
+    const contactId = z.guid().parse(new URL(req.url).searchParams.get("contactId"));
     const [ai, tasks] = await Promise.all([getContactAI(session, contactId), listTasks(session, contactId)]);
     return NextResponse.json({ ai, tasks, aiEnabled: aiEnabled() });
   } catch (err) {
@@ -58,7 +58,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 
 const postSchema = z.object({
   action: z.enum(["analyze", "classify", "draft", "extract", "digest", "brief", "triage", "notes", "refine", "subject", "followup"]),
-  contactId: z.uuid(),
+  contactId: z.guid(),
   notes: z.string().max(8000).optional(),
   draft: z.string().max(8000).optional(),
   instruction: z.string().max(500).optional(),

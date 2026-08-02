@@ -23,6 +23,7 @@ import TemplatesModal from "./templates-modal";
 import StageTabs, { type TabItem } from "./stage-tabs";
 import ActionSheet from "./action-sheet";
 import { useIsMobile, usePressHold } from "./use-mobile";
+import { useArrivals, useLeaving, useRise } from "./use-motion";
 import styles from "./board.module.css";
 
 type SessionInfo = {
@@ -216,8 +217,15 @@ export default function Board({
 
   const canWrite = viewOwner === session.userId;
   const isMobile = useIsMobile();
+  // Which cards just became interesting. The board replaces its whole list every
+  // 15s, so without this a reply landing is a silent reshuffle — you see that
+  // something moved, never what.
+  const arrived = useArrivals(contacts);
   const now = useNow();
   const notif = buildNotifications(contacts, ownerTasks, now);
+  // Pops only when the count RISES: a badge celebrating you clearing your
+  // unreads is confetti for doing the washing up.
+  const bellRising = useRise(notif.total);
   const snoozed = contacts.filter((c) => isSnoozed(c, now));
   const today = bucketToday(contacts, now);
   const allTags = [...new Set(contacts.flatMap((c) => c.tags ?? []))].sort();
@@ -793,7 +801,11 @@ export default function Board({
               aria-label="Notifications"
             >
               bell
-              {notif.total > 0 && <span className={styles.bellDot}>{notif.total}</span>}
+              {notif.total > 0 && (
+                <span className={`${styles.bellDot} ${bellRising ? styles.bellDotPop : ""}`}>
+                  {notif.total}
+                </span>
+              )}
             </button>
             {showBell && (
               <div className={styles.bellMenu}>
@@ -1090,6 +1102,7 @@ export default function Board({
                       canWrite ? styles.cardDrag : "",
                       draggingId === c.id ? styles.cardDragging : "",
                       choreoHideId === c.id ? styles.cardChoreoHidden : "",
+                      arrived.has(c.id) ? styles.cardArrived : "",
                     ].join(" ")}
                   >
                     <div className={styles.cardTop}>
@@ -2421,6 +2434,8 @@ function TodaySection({
   onSnooze?: (id: string, until: Date) => void;
   meta?: (c: Contact) => string;
 }) {
+  // Before the early return: hooks cannot run conditionally.
+  const { leaving, leave } = useLeaving();
   if (items.length === 0) return null;
   return (
     <section className={styles.todaySection}>
@@ -2429,8 +2444,16 @@ function TodaySection({
         <span className="eyebrow">{title}</span>
         <span className={styles.columnCount}>{items.length}</span>
       </div>
-      {items.map((c) => (
-        <div key={c.id} className={styles.todayRow}>
+      {items.map((c, i) => (
+        <div
+          key={c.id}
+          className={`${styles.todayRow} ${styles.rowIn} ${
+            leaving.has(c.id) ? styles.todayRowLeaving : ""
+          }`}
+          // Staggered so the queue assembles rather than blinking in, capped at
+          // four so a long list never keeps you waiting for the last row.
+          style={{ animationDelay: `${Math.min(i, 4) * 45}ms` }}
+        >
           <button className={styles.todayRowMain} onClick={() => onOpen(c.id)}>
             <span className={c.channel === "email" ? "tag tag--email" : "tag tag--linkedin"}>
               {c.channel === "email" ? "mail" : "in"}
@@ -2445,7 +2468,12 @@ function TodaySection({
           <div className={styles.todayRowRight}>
             <span className={styles.rowAge}>{relativeTime(c.last_activity_at, now)}</span>
             {onSnooze && (
-              <button className="btn" onClick={() => onSnooze(c.id, new Date(now + 3 * 86_400_000))}>
+              // Collapses out before the row is really removed: working a queue
+              // down should be visible, not a silent disappearance.
+              <button
+                className="btn"
+                onClick={() => leave(c.id, () => onSnooze(c.id, new Date(now + 3 * 86_400_000)))}
+              >
                 snooze 3d
               </button>
             )}

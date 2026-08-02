@@ -17,6 +17,11 @@ import {
   updateContactDetails,
 } from "@/lib/queries";
 
+// guid, not uuid, for every id in this app's routes: Zod 4's z.uuid() enforces
+// RFC-4122 version bits, so it rejects perfectly well-formed identifiers that
+// weren't minted by gen_random_uuid() — every seeded fixture among them. All
+// these checks need to guarantee is that a syntactically valid id reaches SQL
+// rather than something that would raise there.
 const stage = z.enum(["queued", "contacted", "replied", "meeting", "won"]);
 const channel = z.enum(["email", "linkedin"]);
 
@@ -34,29 +39,29 @@ const createSchema = z.object({
 });
 
 const patchSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("move"), contactId: z.uuid(), toStage: stage }),
+  z.object({ action: z.literal("move"), contactId: z.guid(), toStage: stage }),
   z.object({
     action: z.literal("log"),
-    contactId: z.uuid(),
+    contactId: z.guid(),
     kind: z.enum(["sent", "meeting", "note", "call"]),
     body: z.string().trim().min(1).max(4000),
   }),
-  z.object({ action: z.literal("read"), contactId: z.uuid() }),
-  z.object({ action: z.literal("reply"), contactId: z.uuid(), body: z.string().trim().min(1).max(4000) }),
-  z.object({ action: z.literal("snooze"), contactId: z.uuid(), until: z.iso.datetime() }),
-  z.object({ action: z.literal("unsnooze"), contactId: z.uuid() }),
-  z.object({ action: z.literal("schedule_meeting"), contactId: z.uuid(), at: z.iso.datetime().nullable() }),
-  z.object({ action: z.literal("tags"), contactId: z.uuid(), tags: z.array(z.string().max(40)).max(20) }),
+  z.object({ action: z.literal("read"), contactId: z.guid() }),
+  z.object({ action: z.literal("reply"), contactId: z.guid(), body: z.string().trim().min(1).max(4000) }),
+  z.object({ action: z.literal("snooze"), contactId: z.guid(), until: z.iso.datetime() }),
+  z.object({ action: z.literal("unsnooze"), contactId: z.guid() }),
+  z.object({ action: z.literal("schedule_meeting"), contactId: z.guid(), at: z.iso.datetime().nullable() }),
+  z.object({ action: z.literal("tags"), contactId: z.guid(), tags: z.array(z.string().max(40)).max(20) }),
   // Nullable on purpose: clearing a placement back to "not known" has to be
   // possible, or a mis-click becomes a permanent claim about deliverability.
   z.object({
     action: z.literal("placement"),
-    contactId: z.uuid(),
+    contactId: z.guid(),
     placement: z.enum(["inbox", "spam", "promotions"]).nullable(),
   }),
   z.object({
     action: z.literal("update"),
-    contactId: z.uuid(),
+    contactId: z.guid(),
     name: z.string().trim().min(1).max(200).optional(),
     company: z.string().max(200).nullish(),
     role_title: z.string().max(200).nullish(),

@@ -43,7 +43,7 @@ const getSchema = z.object({
   // DNS is cached for an hour in lib/dns-auth. Require an explicit, narrow
   // opt-in before doing a new lookup so normal stats-page visits stay cheap.
   refresh: z.literal("1").optional(),
-  // guid, not uuid: z.uuid() enforces RFC-4122 version bits, which rejects
+  // guid, not uuid: z.guid() enforces RFC-4122 version bits, which rejects
   // perfectly valid identifiers that weren't minted by gen_random_uuid() —
   // the seeded fixtures among them. All this needs to guarantee is that a
   // well-formed id reaches SQL rather than something that would raise there.

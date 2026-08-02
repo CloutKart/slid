@@ -43,6 +43,20 @@
   --radius: 2px;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Menlo", "Consolas", monospace;
 
+  /* ---- Motion ----
+     One vocabulary, so the app's timing can be retuned in one place instead of
+     drifting across forty ad-hoc rules. Motion here earns its place by doing one
+     of three jobs — acknowledge a touch, explain where something went, or point
+     out what changed while you were looking elsewhere.
+
+     --ease-out is the curve the board's FLIP card-grow already uses; everything
+     that travels shares it so the app moves in one accent. */
+  --dur-fast: 120ms;  /* colour and opacity — pure acknowledgement */
+  --dur-base: 180ms;  /* the default for a state change */
+  --dur-slow: 260ms;  /* things that actually travel */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-soft: ease;
+
   /* Scrollbar palette — derived from the theme tokens, so scrollbars match the
      canvas and adapt automatically if the palette changes. Coral is reserved for
      attention, so the thumb uses neutral shades (never the accent). */
@@ -161,7 +175,15 @@ a { color: inherit; text-decoration: none; }
   letter-spacing: 0.02em;
   transition: border-color 0.15s, background 0.15s;
 }
+.btn {
+  transition: border-color var(--dur-base) var(--ease-soft),
+              background var(--dur-base) var(--ease-soft),
+              transform var(--dur-fast) var(--ease-out);
+}
 .btn:hover { border-color: var(--fg-dim); background: var(--panel-2); }
+/* The surface giving, not a bounce. Small enough to feel rather than watch. */
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:disabled { cursor: default; opacity: 0.55; }
 .btn--primary {
   border-color: var(--accent);
   color: var(--accent);

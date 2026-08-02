@@ -65,17 +65,21 @@ export default function TasksView({
   const open = tasks.filter((t) => !t.done);
   const done = tasks.filter((t) => t.done);
 
-  const row = (t: OwnerTask) => {
+  const row = (t: OwnerTask, i = 0) => {
     const overdue = !t.done && !!t.due_at && new Date(t.due_at).getTime() < now;
     return (
-      <div key={t.id} className={styles.taskListRow}>
-        <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggle(t)} />
-        <span
-          className={styles.taskBody}
-          style={{ textDecoration: t.done ? "line-through" : "none", opacity: t.done ? 0.5 : 1 }}
-        >
-          {t.body}
-        </span>
+      <div
+        key={t.id}
+        className={`${styles.taskListRow} ${styles.rowIn}`}
+        style={{ animationDelay: `${Math.min(i, 4) * 45}ms` }}
+      >
+        {/* A real checkbox underneath, so keyboard, screen readers and the
+            disabled state all keep working — the box you see is its label. */}
+        <label className={styles.check}>
+          <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => toggle(t)} />
+          <span className={styles.checkBox} aria-hidden />
+        </label>
+        <span className={`${styles.taskBody} ${t.done ? styles.taskBodyDone : ""}`}>{t.body}</span>
         {t.due_at && (
           <span
             className={overdue ? styles.chipAccent : styles.chip}
@@ -115,12 +119,12 @@ export default function TasksView({
         </div>
       )}
 
-      {open.map(row)}
+      {open.map((t, i) => row(t, i))}
 
       {done.length > 0 && (
         <>
           <div className={styles.taskDoneHead}>done</div>
-          {done.map(row)}
+          {done.map((t, i) => row(t, i))}
         </>
       )}
     </div>

@@ -5,7 +5,22 @@ import type { Analytics, Stage } from "@/lib/types";
 import { PLACEMENTS, STAGES } from "@/lib/types";
 import { BAND_LABEL, type Reputation, type ReputationBand } from "@/lib/deliverability";
 
+import { useCountUp } from "./use-motion";
 import styles from "./board.module.css";
+
+/**
+ * A figure that counts to its value.
+ *
+ * Takes the number and its formatter separately so it counts in the number's
+ * own units — a percentage keeps its sign, an integer stays an integer, and a
+ * value that is genuinely unknown stays "—" rather than counting up to zero and
+ * claiming something false.
+ */
+function Num({ value, format }: { value: number | null; format?: (n: number) => string }) {
+  const shown = useCountUp(value ?? 0);
+  if (value === null) return <>—</>;
+  return <>{(format ?? ((n: number) => String(Math.round(n))))(shown)}</>;
+}
 
 const STAGE_LABEL: Record<Stage, string> = {
   queued: "Queued",
@@ -17,11 +32,29 @@ const STAGE_LABEL: Record<Stage, string> = {
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
-function Kpi({ label, value, sub, accent }: { label: string; value: string; sub?: string; accent?: boolean }) {
+function Kpi({
+  label,
+  value,
+  num,
+  format,
+  sub,
+  accent,
+}: {
+  label: string;
+  value: string;
+  /** When given, the figure counts to this instead of appearing. `value` stays
+   *  the fallback for anything that isn't a number ("—", "day 2"). */
+  num?: number | null;
+  format?: (n: number) => string;
+  sub?: string;
+  accent?: boolean;
+}) {
   return (
     <div className={`${styles.kpi} ${accent ? styles.kpiAccent : ""}`}>
       <span className={styles.kpiLabel}>{label}</span>
-      <span className={styles.kpiNum}>{value}</span>
+      <span className={styles.kpiNum}>
+        {num === undefined ? value : <Num value={num} format={format} />}
+      </span>
       {sub && <span className={styles.kpiSub}>{sub}</span>}
     </div>
   );
@@ -65,7 +98,7 @@ function ReputationMeter({ rep, observed }: { rep: Reputation; observed: boolean
   return (
     <div className={styles.repMeter}>
       <div className={styles.repScore} style={{ color }}>
-        {rep.score}
+        <Num value={rep.score} />
         <span className={styles.repScoreOutOf}>/100</span>
       </div>
       <div className={styles.repBody}>
@@ -356,6 +389,7 @@ export default function AnalyticsView({ owner }: { owner: string }) {
             <Kpi
               label="sent · 24h"
               value={String(d.volume?.sent ?? 0)}
+              num={d.volume?.sent ?? 0}
               sub={`ceiling ${d.volume?.cap ?? "—"}`}
               accent={d.volume?.level === "over"}
             />
@@ -372,7 +406,11 @@ export default function AnalyticsView({ owner }: { owner: string }) {
             />
             <Kpi
               label="bounce rate"
+              // Null, not zero, when nothing has been sent: a bounce rate
+              // counting up to 0% would claim a clean record nobody earned.
               value={d.bounces && d.bounces.sent > 0 ? pct(d.bounces.rate) : "—"}
+              num={d.bounces && d.bounces.sent > 0 ? d.bounces.rate : null}
+              format={pct}
               sub={d.bounces ? `${d.bounces.bounced}/${d.bounces.sent} · 30d` : undefined}
               accent={d.bounces?.level === "over"}
             />
@@ -497,14 +535,14 @@ export default function AnalyticsView({ owner }: { owner: string }) {
         </p>
       )}
       <div className={styles.kpiGrid}>
-        <Kpi label="contacts" value={String(a.totalContacts)} />
-        <Kpi label="active pipeline" value={String(a.activePipeline)} sub="in flight" />
-        <Kpi label="reply rate" value={pct(replyRate)} sub={`${replied}/${reached}`} />
-        <Kpi label="win rate" value={pct(a.winRate)} sub={`${a.won} won`} />
+        <Kpi label="contacts" value={String(a.totalContacts)} num={a.totalContacts} />
+        <Kpi label="active pipeline" value={String(a.activePipeline)} num={a.activePipeline} sub="in flight" />
+        <Kpi label="reply rate" value={pct(replyRate)} num={replyRate} format={pct} sub={`${replied}/${reached}`} />
+        <Kpi label="win rate" value={pct(a.winRate)} num={a.winRate} format={pct} sub={`${a.won} won`} />
         <Kpi label="median reply" value={a.medianTimeToReplyHours == null ? "—" : `${a.medianTimeToReplyHours}h`} />
-        <Kpi label="follow-ups due" value={String(a.dueNow)} accent={a.dueNow > 0} />
-        <Kpi label="replies to handle" value={String(a.unread)} accent={a.unread > 0} />
-        <Kpi label="meetings ahead" value={String(a.meetingsUpcoming)} />
+        <Kpi label="follow-ups due" value={String(a.dueNow)} num={a.dueNow} accent={a.dueNow > 0} />
+        <Kpi label="replies to handle" value={String(a.unread)} num={a.unread} accent={a.unread > 0} />
+        <Kpi label="meetings ahead" value={String(a.meetingsUpcoming)} num={a.meetingsUpcoming} />
       </div>
 
       <div className={styles.statsSection}>
