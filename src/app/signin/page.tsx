@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { auth, signIn } from "@/lib/auth";
+import { observerEnabled } from "@/lib/observer";
 
 export default async function SignInPage() {
   const session = await auth();
@@ -52,6 +53,33 @@ export default async function SignInPage() {
         <p style={{ color: "var(--fg-faint)", fontSize: 11, marginTop: 16 }}>
           Sign in with any Google account.
         </p>
+
+        {/* Only offered when OBSERVER_PINS is configured — a door that opens
+            onto a locked room is worse than no door. */}
+        {observerEnabled() && (
+          <>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                margin: "20px 0 14px",
+                color: "var(--fg-faint)",
+                fontSize: 11,
+              }}
+            >
+              <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+              or
+              <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+            </div>
+            <a href="/observer" className="btn" style={{ display: "block", textAlign: "center" }}>
+              Observer mode
+            </a>
+            <p style={{ color: "var(--fg-faint)", fontSize: 11, marginTop: 10 }}>
+              View a team&rsquo;s boards with a PIN. Read-only.
+            </p>
+          </>
+        )}
       </div>
     </main>
   );

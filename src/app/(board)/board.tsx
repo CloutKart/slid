@@ -26,7 +26,7 @@ import styles from "./board.module.css";
 
 type SessionInfo = {
   userId: string;
-  role: "founder" | "member";
+  role: "founder" | "member" | "observer";
   name: string;
   /** What this person's org is called, shown above their own board in place of
    *  the generic "your board". Null for orgs without a name of their own. */
@@ -168,6 +168,7 @@ export default function Board({
   viewOwner,
   viewOwnerName,
   session,
+  observing,
   team,
   onSignOut,
   onReconnect,
@@ -176,6 +177,8 @@ export default function Board({
   viewOwner: string;
   viewOwnerName: string;
   session: SessionInfo;
+  /** The org label when this is a PIN-gated observer session, else null. */
+  observing: string | null;
   team: TeamMember[];
   onSignOut: () => Promise<void>;
   onReconnect: () => Promise<void>;
@@ -701,7 +704,16 @@ export default function Board({
         <div className={styles.spacer} />
 
         <div className={styles.headerControls}>
-          {!canWrite && <span className={styles.readonlyPill}>read-only</span>}
+          {/* An observer can't be told apart from a colleague viewing a peer's
+              board by "read-only" alone, and they need a way back to the picker
+              — the ··· menu's board switcher is a signed-in person's control. */}
+          {observing ? (
+            <a href="/observer/members" className={styles.observerPill} title="Choose another board">
+              observing · {observing}
+            </a>
+          ) : (
+            !canWrite && <span className={styles.readonlyPill}>read-only</span>
+          )}
 
           {/* Only actionable gmail states live in the header; the healthy
               "gmail live ✓" status moved into the ··· menu. */}

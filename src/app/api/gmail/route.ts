@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireSession, AuthError } from "@/lib/session";
+import { requireSession, requireWriter, AuthError, ReadOnlyError } from "@/lib/session";
 import { clearWatch, getEmailAccount, setWatchState } from "@/lib/email-account";
 import { refreshAccessToken, stopWatch, watchMailbox } from "@/lib/gmail";
 import type { Identity } from "@/lib/db";
@@ -11,6 +11,10 @@ import type { Identity } from "@/lib/db";
 
 function fail(err: unknown): NextResponse {
   if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  // A read-only (observer) session. RLS would refuse the write anyway;
+  // this says so plainly instead of returning an empty success.
+  if (err instanceof ReadOnlyError)
+    return NextResponse.json({ error: "read_only" }, { status: 403 });
   console.error("gmail route error:", err);
   return NextResponse.json({ error: "server_error" }, { status: 500 });
 }
@@ -38,6 +42,7 @@ export async function GET(): Promise<NextResponse> {
 export async function POST(): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const topic = process.env.GMAIL_PUBSUB_TOPIC;
     if (!topic) return NextResponse.json({ error: "pubsub_topic_unset" }, { status: 400 });
 
@@ -62,6 +67,7 @@ export async function POST(): Promise<NextResponse> {
 export async function DELETE(): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const id: Identity = { userId: session.userId, role: session.role };
     const account = await getEmailAccount(id);
     if (account?.refreshToken) {

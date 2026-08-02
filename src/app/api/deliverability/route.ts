@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireSession, AuthError } from "@/lib/session";
+import { requireSession, requireWriter, AuthError, ReadOnlyError } from "@/lib/session";
 import { bounceStats, getEmailAccount, getWarmupState, sentLast24h, setWarmupState } from "@/lib/email-account";
 import { checkDomainAuth } from "@/lib/dns-auth";
 import {
@@ -42,6 +42,10 @@ function captureStatus(watchExpiration: string | null): CaptureStatus {
 
 function fail(err: unknown): NextResponse {
   if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  // A read-only (observer) session. RLS would refuse the write anyway;
+  // this says so plainly instead of returning an empty success.
+  if (err instanceof ReadOnlyError)
+    return NextResponse.json({ error: "read_only" }, { status: 403 });
   if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid" }, { status: 400 });
   console.error("deliverability route error:", err);
   return NextResponse.json({ error: "server_error" }, { status: 500 });
@@ -119,6 +123,7 @@ const putSchema = z.object({
 export async function PUT(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const input = putSchema.parse(await req.json());
     await setWarmupState(
       { userId: session.userId, role: session.role },

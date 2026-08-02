@@ -13,6 +13,9 @@
  *  - org read-across: members of a read_across org read each other's pipelines
  *    but never another org's, never a peer's mailbox, and never gain writes;
  *    revoking the flag takes effect immediately
+ *  - observer mode: a PIN-gated identity that owns nothing reads its own org's
+ *    boards, reads nothing of another org, cannot write ANY table, never sees a
+ *    mailbox, and cannot be impersonated by claiming the role in a GUC
  *  - with no identity set, every table returns zero rows
  */
 import { Client, type QueryResultRow } from "pg";
@@ -205,6 +208,88 @@ async function main() {
     await asUser(client, DEV, "member", async () => {
       const peer = await rows(client, "SELECT id FROM contact WHERE owner_id = $1", [CAROL]);
       check("and regains it when re-enabled", peer.length > 0);
+    });
+
+    console.log("observer mode (cloutkart observer):");
+    // Created here rather than in seed.sql so this file proves the whole model
+    // from a plain seeded database, and so the row's defining property — it owns
+    // nothing — is visible right where it is relied on.
+    const obs = await client.query<{ id: string }>(
+      `INSERT INTO app_user (email, name, role, org)
+       VALUES ('observer@cloutkart.com', 'cloutkart observer', 'observer', 'cloutkart.com')
+       ON CONFLICT (email) DO UPDATE SET role = 'observer', org = 'cloutkart.com'
+       RETURNING id`,
+    );
+    const OBSERVER = obs.rows[0].id;
+
+    await asUser(client, OBSERVER, "observer", async () => {
+      const alice = await rows(client, "SELECT id FROM contact WHERE owner_id = $1", [ALICE]);
+      check("reads its own org's contacts", alice.length > 0);
+      const j = await rows(client, "SELECT id FROM journal_event WHERE owner_id = $1", [ALICE]);
+      check("reads their journal", j.length > 0);
+      const t = await rows(client, "SELECT id FROM task WHERE owner_id = $1", [ALICE]);
+      const ai = await rows(client, "SELECT contact_id FROM contact_ai WHERE owner_id = $1", [ALICE]);
+      check("reads their tasks and ai rows", t.length > 0 && ai.length > 0);
+
+      // The other org. cloutkart's PIN must not open onepatch's pipeline.
+      const carol = await rows(client, "SELECT id FROM contact WHERE owner_id = $1", [CAROL]);
+      check("reads NOTHING of the other org", carol.length === 0);
+
+      // Mailboxes hold encrypted Gmail refresh tokens. No side door, ever.
+      const mail = await rows(client, "SELECT id FROM email_account");
+      check("sees no email_account at all", mail.length === 0);
+    });
+
+    console.log("observer cannot write anything:");
+    await asUser(client, OBSERVER, "observer", async () => {
+      const u = await client.query("UPDATE contact SET stage = 'won' WHERE owner_id = $1", [ALICE]);
+      check("cannot update a member's card", u.rowCount === 0);
+      const d = await client.query("DELETE FROM contact WHERE owner_id = $1", [ALICE]);
+      check("cannot delete a member's card", d.rowCount === 0);
+      const ju = await client.query("UPDATE journal_event SET body = 'x' WHERE owner_id = $1", [ALICE]);
+      check("cannot rewrite their journal", ju.rowCount === 0);
+      const tu = await client.query("UPDATE task SET done = true WHERE owner_id = $1", [ALICE]);
+      check("cannot tick their tasks", tu.rowCount === 0);
+
+      // An INSERT is refused by WITH CHECK, which raises rather than returning
+      // zero rows — either outcome is a pass, a successful insert is not.
+      let inserted = false;
+      try {
+        await client.query(
+          "INSERT INTO contact (owner_id, name, channel, stage) VALUES ($1, 'x', 'email', 'queued')",
+          [ALICE],
+        );
+        inserted = true;
+      } catch {
+        /* refused, as intended */
+      }
+      check("cannot insert a card onto a member's board", !inserted);
+
+      // Nor onto its own id: an observer owns nothing, and must keep owning
+      // nothing — a card of its own would be a foothold for everything above.
+      let self = false;
+      try {
+        await client.query(
+          "INSERT INTO contact (owner_id, name, channel, stage) VALUES ($1, 'x', 'email', 'queued')",
+          [OBSERVER],
+        );
+        self = true;
+      } catch {
+        /* refused */
+      }
+      if (self) await client.query("DELETE FROM contact WHERE owner_id = $1", [OBSERVER]);
+      check("owns nothing, and gains nothing by inserting for itself", !self);
+    });
+
+    console.log("the role cannot be forged:");
+    // The whole point of app_can_observe reading me.role from the ROW: an app
+    // bug that stamped app.role='observer' onto an ordinary member must not
+    // widen that member's reach by one row.
+    await asUser(client, BOB, "observer", async () => {
+      const alice = await rows(client, "SELECT id FROM contact WHERE owner_id = $1", [ALICE]);
+      check("a member claiming 'observer' in the GUC still reads nothing extra", alice.length === 0);
+      const own = await rows<{ owner_id: string }>(client, "SELECT owner_id FROM contact");
+      check("and still reads their own board", own.every((r) => r.owner_id === BOB));
     });
 
     console.log("no identity set:");

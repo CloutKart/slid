@@ -1868,3 +1868,15 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   cursor: pointer;
   color: var(--fg);
 }
+
+/* Observer session marker. Coral because this is a state you should not forget
+   you are in — and it doubles as the way back to the member picker. */
+.observerPill {
+  font-size: 11px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+.observerPill:hover { background: var(--accent-soft); }

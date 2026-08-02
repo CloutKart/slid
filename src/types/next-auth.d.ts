@@ -4,12 +4,14 @@ declare module "next-auth" {
   interface Session {
     user: {
       id: string;
-      role: "founder" | "member";
+      role: "founder" | "member" | "observer";
       /** The user's email domain — their organisation. */
       org: string | null;
       /** Whether that org's members may read each other's boards (UI hint only;
        *  RLS is the enforcement — see db/schema.sql app_can_read_peer). */
       orgReadAcross: boolean;
+      /** Epoch ms an observer session expires. Null for a real sign-in. */
+      observerUntil: number | null;
     } & DefaultSession["user"];
   }
 }

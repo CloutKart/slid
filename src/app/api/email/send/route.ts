@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireSession, AuthError } from "@/lib/session";
+import { requireSession, requireWriter, AuthError, ReadOnlyError } from "@/lib/session";
 import { ownsContact } from "@/lib/ai-store";
 import { getEmailAccount } from "@/lib/email-account";
 import { getAttachmentsByIds, markAttachmentsSent } from "@/lib/attachments";
@@ -35,6 +35,7 @@ const schema = z.object({
 export async function POST(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const input = schema.parse(await req.json());
     if (!(await ownsContact(session, input.contactId))) {
       return NextResponse.json({ error: "forbidden" }, { status: 403 });
@@ -128,6 +129,10 @@ export async function POST(req: Request): Promise<NextResponse> {
     return NextResponse.json({ sent, contact: updated });
   } catch (err) {
     if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+    // A read-only (observer) session. RLS would refuse the write anyway;
+    // this says so plainly instead of returning an empty success.
+    if (err instanceof ReadOnlyError)
+      return NextResponse.json({ error: "read_only" }, { status: 403 });
     if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid" }, { status: 400 });
     const status = (err as { status?: number }).status;
     const detail = err instanceof Error ? err.message : "server_error";

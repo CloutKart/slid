@@ -7,6 +7,9 @@
 
 const ORG_LABELS: Record<string, string> = {
   "tryonepatch.com": "onepatch",
+  "clout-kart.com": "cloutkart",
+  // The demo/seed spelling, so a seeded database reads the same as production.
+  "cloutkart.com": "cloutkart",
 };
 
 /** The domain half of an address, lowercased. */

@@ -14,6 +14,10 @@ export default async function BoardPage({
   if (!session) redirect("/signin");
 
   const { owner } = await searchParams;
+  // An observer has no board of its own — it owns nothing, by design — so
+  // landing here without naming someone would render an empty board with the
+  // observer's own name on it. Send them to the picker instead.
+  if (session.role === "observer" && !owner) redirect("/observer/members");
   // Whose boards this person may open: everyone (founder), their org (read-across),
   // or just themselves. Fetched before resolving the view so an owner id that
   // isn't on the roster falls back to their own board instead of rendering an
@@ -49,6 +53,7 @@ export default async function BoardPage({
         name: session.name ?? "You",
         orgLabel: orgLabel(session.email, session.org),
       }}
+      observing={session.role === "observer" ? (orgLabel(null, session.org) ?? session.org ?? "team") : null}
       team={team}
       onSignOut={doSignOut}
       onReconnect={doReconnect}

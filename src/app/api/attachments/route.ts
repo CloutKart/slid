@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireSession, AuthError } from "@/lib/session";
+import { requireSession, requireWriter, AuthError, ReadOnlyError } from "@/lib/session";
 import { ownsContact } from "@/lib/ai-store";
 import {
   createAttachment,
@@ -27,6 +27,10 @@ import type { AttachmentPreview } from "@/lib/types";
 
 function fail(err: unknown): NextResponse {
   if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  // A read-only (observer) session. RLS would refuse the write anyway;
+  // this says so plainly instead of returning an empty success.
+  if (err instanceof ReadOnlyError)
+    return NextResponse.json({ error: "read_only" }, { status: 403 });
   if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid" }, { status: 400 });
   // Logged server-side only: this path surfaces raw Postgres / Supabase Storage
   // messages, which is more than the browser needs to know.
@@ -63,6 +67,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 export async function POST(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     if (!storageEnabled()) {
       return NextResponse.json({ error: "storage_not_configured" }, { status: 503 });
     }
@@ -95,6 +100,7 @@ export async function POST(req: Request): Promise<NextResponse> {
 export async function DELETE(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const id = z.uuid().parse(new URL(req.url).searchParams.get("id"));
     const path = await deleteAttachment(session, id);
     if (path) await removeObject(path);

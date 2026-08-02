@@ -3,7 +3,9 @@ import type { Identity } from "@/lib/db";
 
 export type AppSession = {
   userId: string;
-  role: "founder" | "member";
+  /** `observer` is a PIN-gated read-only identity that owns no rows — see
+   *  lib/observer.ts and app_can_observe() in db/schema.sql. */
+  role: "founder" | "member" | "observer";
   name?: string | null;
   email?: string | null;
   /** The caller's organisation (their email domain). */
@@ -18,6 +20,11 @@ export type AppSession = {
 export async function getAppSession(): Promise<AppSession | null> {
   const session = await auth();
   if (!session?.user?.id) return null;
+  // An observer session carries its own deadline, enforced here rather than by
+  // cookie expiry: the cookie's lifetime is a promise the client keeps, this is
+  // one the server keeps. Past it, the PIN is required again.
+  const until = session.user.observerUntil;
+  if (session.user.role === "observer" && (!until || Date.now() > until)) return null;
   return {
     userId: session.user.id,
     role: session.user.role,
@@ -55,9 +62,28 @@ export function resolveViewOwner(
 ): string {
   if (!requestedOwnerId) return session.userId;
   if (session.role === "founder") return requestedOwnerId;
+  // An observer exists to look at other people's boards; naming one is the
+  // whole point. app_can_observe() then decides whether rows come back, so a
+  // request for someone in the other org yields an empty board, not a leak.
+  if (session.role === "observer") return requestedOwnerId;
   if (session.orgReadAcross) return requestedOwnerId;
   return session.userId;
 }
+
+/**
+ * Refuse a mutating request from a read-only session.
+ *
+ * Belt to the database's braces. RLS already rejects every observer write —
+ * they own no rows, so no write policy can match — but that failure surfaces as
+ * "0 rows updated", which reads like a bug. This turns it into an honest 403 at
+ * the edge, and documents the intent at the top of each handler.
+ */
+export function requireWriter(session: AppSession): void {
+  if (session.role === "observer") throw new ReadOnlyError("READ_ONLY");
+}
+
+/** Thrown when a read-only session attempts a write. Maps to 403. */
+export class ReadOnlyError extends Error {}
 
 /** Thrown for auth failures so route handlers can map to a 401/403. */
 export class AuthError extends Error {}

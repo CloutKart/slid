@@ -1,8 +1,10 @@
 import { inspect } from "node:util";
 import NextAuth from "next-auth";
+import Credentials from "next-auth/providers/credentials";
 import Google from "next-auth/providers/google";
 import { getOrCreateUser } from "@/lib/db";
 import { saveEmailAccount } from "@/lib/email-account";
+import { OBSERVER_SESSION_MS, ensureObserverUser, verifyPin } from "@/lib/observer";
 
 const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 // Sending is always human-initiated (you click Send in the composer) — slid never
@@ -80,12 +82,54 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         },
       },
     }),
+    /**
+     * Observer mode — an org PIN instead of a Google account.
+     *
+     * The identity it returns owns no rows, so it can read its org's boards and
+     * write nothing anywhere (see app_can_observe in db/schema.sql). authorize()
+     * runs entirely server-side; the PIN never reaches the browser.
+     */
+    Credentials({
+      id: "observer",
+      name: "Observer",
+      credentials: { org: {}, pin: {} },
+      async authorize(raw) {
+        const org = typeof raw?.org === "string" ? raw.org : "";
+        const pin = typeof raw?.pin === "string" ? raw.pin : "";
+        // Re-checked here even though the PIN page checked first: this endpoint
+        // is reachable directly, so it cannot trust having been called from our
+        // own form. Returning null is Auth.js's "refused" — the page renders the
+        // specific reason from its own check.
+        const check = await verifyPin(org, pin);
+        if (!check.ok) return null;
+        const user = await ensureObserverUser(check.domain);
+        return { id: user.id, email: user.email, name: `${check.domain} observer` };
+      },
+    }),
   ],
   callbacks: {
-    async signIn({ user }) {
+    async signIn({ user, account }) {
+      // The observer identity is minted by us, not by an identity provider, and
+      // its address (observer@<domain>) exists only in our own table — so the
+      // team-domain gate is neither meaningful nor applicable to it. The PIN was
+      // the gate, and authorize() already enforced it.
+      if (account?.provider === "observer") return true;
       return isAllowed(user.email);
     },
     async jwt({ token, user, account }) {
+      // Observer sign-in takes a different path entirely and must NOT fall
+      // through to getOrCreateUser below: that helper assigns 'member', which
+      // would quietly promote an observer into someone who can write.
+      if (account?.provider === "observer" && user?.id) {
+        token.userId = user.id;
+        token.role = "observer";
+        token.org = (user.email ?? "").slice((user.email ?? "").lastIndexOf("@") + 1);
+        token.orgReadAcross = false;
+        // A fixed deadline stamped at sign-in, checked server-side in
+        // getAppSession. Cookie expiry alone is a client-side promise.
+        token.observerUntil = Date.now() + OBSERVER_SESSION_MS;
+        return token;
+      }
       // `user`/`account` are present only on the initial sign-in. Upsert app_user,
       // cache id + role on the token, and store the encrypted Gmail tokens.
       if (user?.email) {
@@ -129,15 +173,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     async session({ session, token }) {
       const t = token as {
         userId?: string;
-        role?: "founder" | "member";
+        role?: "founder" | "member" | "observer";
         org?: string;
         orgReadAcross?: boolean;
+        observerUntil?: number;
       };
       if (t.userId) {
         session.user.id = t.userId;
         session.user.role = t.role ?? "member";
         session.user.org = t.org ?? null;
         session.user.orgReadAcross = t.orgReadAcross ?? false;
+        session.user.observerUntil = t.observerUntil ?? null;
       }
       return session;
     },

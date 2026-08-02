@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireSession, resolveViewOwner, AuthError } from "@/lib/session";
+import { requireSession, requireWriter, resolveViewOwner, AuthError, ReadOnlyError } from "@/lib/session";
 import {
   addContact,
   addEvent,
@@ -69,6 +69,10 @@ const patchSchema = z.discriminatedUnion("action", [
 
 function fail(err: unknown): NextResponse {
   if (err instanceof AuthError) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  // A read-only (observer) session. RLS would refuse the write anyway;
+  // this says so plainly instead of returning an empty success.
+  if (err instanceof ReadOnlyError)
+    return NextResponse.json({ error: "read_only" }, { status: 403 });
   if (err instanceof z.ZodError) return NextResponse.json({ error: "invalid", issues: err.issues }, { status: 400 });
   if (err instanceof Error && err.message === "FORBIDDEN") {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
@@ -91,6 +95,7 @@ export async function GET(req: Request): Promise<NextResponse> {
 export async function POST(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const input = createSchema.parse(await req.json());
     const contact = await addContact(session, input);
     return NextResponse.json({ contact }, { status: 201 });
@@ -102,6 +107,7 @@ export async function POST(req: Request): Promise<NextResponse> {
 export async function PATCH(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const input = patchSchema.parse(await req.json());
     switch (input.action) {
       case "move": {
@@ -183,6 +189,7 @@ export async function PATCH(req: Request): Promise<NextResponse> {
 export async function DELETE(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
+    requireWriter(session);
     const id = new URL(req.url).searchParams.get("id");
     if (!id) return NextResponse.json({ error: "missing id" }, { status: 400 });
     const deleted = await deleteContact(session, id);

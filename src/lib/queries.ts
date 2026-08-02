@@ -421,8 +421,28 @@ export async function getContactJournal(
  */
 export async function listTeam(session: AppSession): Promise<TeamMember[]> {
   if (session.role === "founder") {
+    // Observer rows are machinery, not people: they own nothing, so offering one
+    // in the switcher opens an empty board titled after a PIN.
     const res = await pool().query<TeamMember>(
-      `SELECT id, name, email, role FROM app_user ORDER BY (role = 'founder') DESC, name ASC`,
+      `SELECT id, name, email, role FROM app_user
+       WHERE role <> 'observer'
+       ORDER BY (role = 'founder') DESC, name ASC`,
+    );
+    return res.rows;
+  }
+
+  // An observer gets its own org's people and nobody else's — the same scoping
+  // argument as read-across below, and for the same reason: this returns names
+  // and addresses, which RLS on the pipeline tables would not have protected.
+  // Observer rows themselves are excluded; there is no board behind them.
+  if (session.role === "observer") {
+    const res = await pool().query<TeamMember>(
+      `SELECT u.id, u.name, u.email, u.role
+       FROM app_user u
+       JOIN app_user me ON me.id = $1 AND me.role = 'observer'
+       WHERE u.org = me.org AND u.role <> 'observer'
+       ORDER BY (u.role = 'founder') DESC, u.name ASC`,
+      [session.userId],
     );
     return res.rows;
   }

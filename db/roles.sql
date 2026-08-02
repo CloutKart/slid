@@ -46,3 +46,9 @@ GRANT SELECT, INSERT, UPDATE ON org TO outreach_app;
 GRANT EXECUTE ON FUNCTION app_current_user_id() TO outreach_app;
 GRANT EXECUTE ON FUNCTION app_current_role()    TO outreach_app;
 GRANT EXECUTE ON FUNCTION app_can_read_peer(uuid) TO outreach_app;
+
+-- observer_attempt is lockout state, not user data: read before any identity
+-- exists (see schema.sql Phase 12), so it is not RLS-scoped.
+GRANT SELECT, INSERT, UPDATE ON observer_attempt TO outreach_app;
+
+GRANT EXECUTE ON FUNCTION app_can_observe(uuid) TO outreach_app;

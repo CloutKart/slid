@@ -13,7 +13,7 @@ export function pool(): Pool {
   return _pool;
 }
 
-export type Identity = { userId: string; role: "founder" | "member" };
+export type Identity = { userId: string; role: "founder" | "member" | "observer" };
 
 /**
  * Run `fn` inside a transaction whose identity GUCs are set from `id`.

@@ -539,3 +539,97 @@ ALTER TABLE contact ADD COLUMN IF NOT EXISTS placement_source text
 -- The deliverability panel counts placements per owner over recent activity.
 CREATE INDEX IF NOT EXISTS contact_placement_idx
   ON contact (owner_id, placement) WHERE placement IS NOT NULL;
+
+-- ===========================================================================
+-- Phase 12 — observer mode. Additive, idempotent.
+-- ===========================================================================
+-- A PIN-gated read-only door: pick an org, enter its PIN, browse any of that
+-- domain's boards without being able to change a thing.
+--
+-- The identity behind it is an ordinary app_user row per org that OWNS NOTHING.
+-- That is the whole design. Every write policy in this file is keyed on
+-- `owner_id = app_current_user_id()`, so an identity with no rows of its own
+-- cannot write anywhere — not because each route remembers to check, but
+-- because no row satisfies the policy. Read-only that survives someone adding a
+-- route later and forgetting the guard.
+ALTER TABLE app_user DROP CONSTRAINT IF EXISTS app_user_role_check;
+ALTER TABLE app_user ADD CONSTRAINT app_user_role_check
+  CHECK (role IN ('founder', 'member', 'observer'));
+
+/*
+ * True when the caller is an observer for `target`'s org.
+ *
+ * `me.role = 'observer'` is read from the ROW, not from the GUC, and that line
+ * is load-bearing: a bug in the app layer that set app.role='observer' for an
+ * ordinary user still reads nothing here, because the row behind app.user_id is
+ * not an observer. Same reasoning as app_can_read_peer() above — the app can
+ * claim a role, it cannot claim to be a different row.
+ *
+ * Note this ignores org.read_across: an observer is scoped to one org by
+ * construction, so intra-org visibility is the point rather than a setting.
+ */
+CREATE OR REPLACE FUNCTION app_can_observe(target uuid) RETURNS boolean
+  LANGUAGE sql STABLE AS
+$$ SELECT app_current_role() = 'observer' AND EXISTS (
+     SELECT 1
+     FROM app_user me
+     JOIN app_user them ON them.org IS NOT NULL AND them.org = me.org
+     WHERE me.id = app_current_user_id()
+       AND me.role = 'observer'
+       AND them.id = target
+   ) $$;
+
+-- READ policies only, and only these five. email_account is deliberately absent
+-- and must stay absent: it holds encrypted Gmail refresh tokens, and no side
+-- door reaches those. attachment and push_subscription likewise stay own-only,
+-- so an observed card simply lists no attachments.
+DROP POLICY IF EXISTS contact_read ON contact;
+CREATE POLICY contact_read ON contact FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id)
+         OR app_can_observe(owner_id));
+
+DROP POLICY IF EXISTS journal_read ON journal_event;
+CREATE POLICY journal_read ON journal_event FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id)
+         OR app_can_observe(owner_id));
+
+DROP POLICY IF EXISTS task_read ON task;
+CREATE POLICY task_read ON task FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id)
+         OR app_can_observe(owner_id));
+
+DROP POLICY IF EXISTS contact_ai_read ON contact_ai;
+CREATE POLICY contact_ai_read ON contact_ai FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id)
+         OR app_can_observe(owner_id));
+
+DROP POLICY IF EXISTS template_read ON template;
+CREATE POLICY template_read ON template FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id)
+         OR app_can_observe(owner_id));
+
+-- Failed-PIN counter. Four digits is 10,000 guesses, which is minutes of
+-- scripted work, so the lock is what makes the PIN worth anything at all.
+--
+-- Counted per ORG rather than per IP on purpose: an attacker rotates addresses
+-- freely and there are only two orgs. The cost is that someone can lock a
+-- legitimate observer out for fifteen minutes, which is an acceptable price for
+-- a side door.
+--
+-- Not RLS-scoped: it is read and written BEFORE any identity exists, so it
+-- cannot depend on one. It holds no user data.
+CREATE TABLE IF NOT EXISTS observer_attempt (
+  org          text PRIMARY KEY,
+  fails        int NOT NULL DEFAULT 0,
+  locked_until timestamptz
+);
