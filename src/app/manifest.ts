@@ -25,8 +25,8 @@ export default function manifest(): MetadataRoute.Manifest {
     icons: [
       { src: "/icon.png", sizes: "192x192", type: "image/png", purpose: "any" },
       { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-      // Android crops any icon to its own mask; this one keeps the wordmark
-      // inside the safe zone so the crop never clips it.
+      // Android crops any icon to its own mask; this one keeps the mark inside
+      // the safe zone so the crop never clips it.
       { src: "/icon-maskable.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
     ],
   };

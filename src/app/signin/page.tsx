@@ -29,14 +29,11 @@ export default async function SignInPage() {
         <p className="eyebrow" style={{ marginBottom: 8 }}>
           onepatch &amp; cloutkart outreach
         </p>
-        <div style={{ display: "flex", alignItems: "center", gap: "1px", marginBottom: "4px" }}>
-          <img
-            src="/logo.png"
-            alt="S"
-            style={{ height: 32, width: "auto", objectFit: "contain" }}
-          />
-          <h1 style={{ fontSize: 30, margin: 0, letterSpacing: "-0.03em", fontWeight: 600, lineHeight: 1 }}>lid</h1>
-        </div>
+        {/* The wordmark is the whole name; it stands in for the <h1>, so the
+            accessible name lives in the alt text rather than beside it. */}
+        <h1 style={{ margin: "0 0 4px", lineHeight: 0 }}>
+          <img src="/logo.png" alt="slid" style={{ height: 34, width: "auto", objectFit: "contain" }} />
+        </h1>
         <p style={{ color: "var(--fg-dim)", margin: "0 0 24px" }}>
           A kanban ledger for outreach. Cards slide when a reply lands.
         </p>

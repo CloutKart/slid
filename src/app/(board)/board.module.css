@@ -26,17 +26,12 @@
   align-items: center;
   gap: 1px;
 }
-.logoLetter {
-  height: 26px;
+/* The full wordmark, not a letter: sized by height so its aspect ratio holds. */
+.wordmark {
+  height: 24px;
   width: auto;
   object-fit: contain;
-}
-.wordmarkSuffix {
-  font-size: 24px;
-  letter-spacing: -0.03em;
-  font-weight: 600;
-  color: var(--fg);
-  line-height: 1;
+  display: block;
 }
 .spacer { flex: 1; }
 
@@ -1734,8 +1729,7 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   }
   .bellItem,
   .menuItem { min-height: 48px; }
-  .logoLetter { height: 22px; }
-  .wordmarkSuffix { font-size: 20px; }
+  .wordmark { height: 19px; }
   /* Filters scroll sideways rather than stacking: with a dozen tags they were
      pushing the board itself below the fold. */
   .filterRow {

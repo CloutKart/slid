@@ -666,9 +666,10 @@ export default function Board({
     <div className={styles.shell}>
       <header className={styles.header}>
         <div className={styles.brand}>
+          {/* The logo is the whole wordmark now, so there is no text half to
+              set beside it — a "lid" span here would read ">sl:dlid". */}
           <div className={styles.wordmarkWrap}>
-            <img src="/logo.png" alt="S" className={styles.logoLetter} />
-            <span className={styles.wordmarkSuffix}>lid</span>
+            <img src="/logo.png" alt="slid" className={styles.wordmark} />
           </div>
           <span className="eyebrow">
             {canWrite ? (session.orgLabel ?? "your board") : `${viewOwnerName}'s board`}
