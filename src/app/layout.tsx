@@ -4,14 +4,11 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "slid",
   description: "A kanban ledger for personal-scale client outreach.",
-  icons: {
-    icon: [
-      { url: "/favicon.ico", sizes: "any" },
-      { url: "/icon.png", type: "image/png" },
-    ],
-    shortcut: "/favicon.ico",
-    apple: "/apple-touch-icon.png",
-  },
+  // No `icons` block on purpose. app/favicon.ico, app/icon.png and
+  // app/apple-icon.png are App Router file conventions: Next serves them and
+  // injects the <link> tags itself, and they SHADOW anything of the same name in
+  // public/. Declaring both is what let a logo change land in public/ and never
+  // reach a single browser.
   // iOS ignores the manifest's display mode; this is what makes an installed
   // slid open without Safari's chrome.
   appleWebApp: { capable: true, title: "slid", statusBarStyle: "black-translucent" },
