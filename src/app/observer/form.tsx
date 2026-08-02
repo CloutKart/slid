@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import styles from "./observer.module.css";
 
 type Org = { domain: string; label: string };
 
@@ -62,13 +63,14 @@ export default function ObserverForm({
         {!org && (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {orgs.map((o) => (
-              <button key={o.domain} className="btn" onClick={() => setOrg(o)} style={{ width: "100%" }}>
+              <button key={o.domain} className={styles.orgBtn} onClick={() => setOrg(o)}>
                 {o.label}
                 {/* The domain, always — two orgs can share a label, and picking
                     the wrong one leads to a correct PIN opening an empty list. */}
-                {o.label !== o.domain && (
-                  <span style={{ color: "var(--fg-faint)", fontSize: 11 }}> · {o.domain}</span>
-                )}
+                {o.label !== o.domain && <span className={styles.orgDomain}>· {o.domain}</span>}
+                <span className={styles.orgGo} aria-hidden>
+                  →
+                </span>
               </button>
             ))}
           </div>

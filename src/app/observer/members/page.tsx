@@ -3,6 +3,7 @@ import { getAppSession } from "@/lib/session";
 import { listTeam } from "@/lib/queries";
 import { orgLabel, titleFor } from "@/lib/org";
 import { signOut } from "@/lib/auth";
+import styles from "../observer.module.css";
 
 /**
  * Whose board to look at.
@@ -52,27 +53,25 @@ export default async function ObserverMembersPage() {
           </p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column" }}>
-            {team.map((m) => (
+            {team.map((m, i) => (
               <a
                 key={m.id}
                 href={`/?owner=${m.id}`}
-                style={{
-                  display: "block",
-                  padding: "12px 2px",
-                  borderBottom: "1px solid var(--border-soft)",
-                  minHeight: 48,
-                }}
+                className={styles.memberRow}
+                // Staggered so the list assembles rather than blinking in. Capped
+                // at four so a long roster never keeps you waiting.
+                style={{ animationDelay: `${Math.min(i, 4) * 45}ms` }}
               >
-                <div style={{ fontWeight: 600, letterSpacing: "-0.01em" }}>
+                <div className={styles.memberName}>
                   {m.name ?? m.email}
                   {titleFor(m.email, m.role) && (
-                    <span style={{ color: "var(--fg-faint)", fontWeight: 400, fontSize: 12 }}>
-                      {" "}
-                      · {titleFor(m.email, m.role)}
-                    </span>
+                    <span className={styles.memberTitle}> · {titleFor(m.email, m.role)}</span>
                   )}
                 </div>
-                <div style={{ color: "var(--fg-dim)", fontSize: 12 }}>{m.email}</div>
+                <div className={styles.memberMail}>{m.email}</div>
+                <span className={styles.memberGo} aria-hidden>
+                  →
+                </span>
               </a>
             ))}
           </div>
