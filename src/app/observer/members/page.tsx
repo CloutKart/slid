@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { getAppSession } from "@/lib/session";
 import { listTeam } from "@/lib/queries";
-import { orgLabel } from "@/lib/org";
+import { orgLabel, titleFor } from "@/lib/org";
 import { signOut } from "@/lib/auth";
 
 /**
@@ -65,8 +65,11 @@ export default async function ObserverMembersPage() {
               >
                 <div style={{ fontWeight: 600, letterSpacing: "-0.01em" }}>
                   {m.name ?? m.email}
-                  {m.role === "founder" && (
-                    <span style={{ color: "var(--fg-faint)", fontWeight: 400, fontSize: 12 }}> · founder</span>
+                  {titleFor(m.email, m.role) && (
+                    <span style={{ color: "var(--fg-faint)", fontWeight: 400, fontSize: 12 }}>
+                      {" "}
+                      · {titleFor(m.email, m.role)}
+                    </span>
                   )}
                 </div>
                 <div style={{ color: "var(--fg-dim)", fontSize: 12 }}>{m.email}</div>

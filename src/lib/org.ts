@@ -12,6 +12,28 @@ const ORG_LABELS: Record<string, string> = {
   "cloutkart.com": "cloutkart",
 };
 
+/**
+ * What someone is called beside their name, where their title is shown.
+ *
+ * Display only — it changes no permission anywhere. `role` in the database
+ * stays what it is: 'founder' is the read-across grant, and calling two people
+ * co-founders in the UI must not hand either of them the other's access.
+ *
+ * Explicit rather than derived, for the same reason ORG_LABELS is: a title is
+ * something a company decides, not something a role column knows.
+ */
+const TITLES: Record<string, string> = {
+  "shivam@clout-kart.com": "co-founder",
+  "rounak@clout-kart.com": "co-founder",
+};
+
+/** The title to show after a name, or null for none. */
+export function titleFor(email?: string | null, role?: string | null): string | null {
+  const explicit = email ? TITLES[email.toLowerCase()] : undefined;
+  if (explicit) return explicit;
+  return role === "founder" ? "founder" : null;
+}
+
 /** The domain half of an address, lowercased. */
 export function domainOfEmail(email: string | null | undefined): string | null {
   if (!email || !email.includes("@")) return null;

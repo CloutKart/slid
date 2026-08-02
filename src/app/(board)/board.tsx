@@ -8,6 +8,7 @@ import { bucketToday, buildNotifications, countdownTo, isDueForFollowup, isSnooz
 import { subscribeToPush, hasLocalPushSubscription } from "./push-client";
 import { useEscape } from "./use-escape";
 import { toast, Toasts } from "./toast";
+import { titleFor } from "@/lib/org";
 import { checkTemplated } from "@/lib/guardrail";
 import { COMMAND_HELP, parseCommand } from "@/lib/journal-commands";
 import AIPanel from "./ai-panel";
@@ -747,7 +748,7 @@ export default function Board({
               {team.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.id === session.userId ? "You" : m.name ?? m.email}
-                  {m.role === "founder" ? " · founder" : ""}
+                  {titleFor(m.email, m.role) ? ` · ${titleFor(m.email, m.role)}` : ""}
                 </option>
               ))}
             </select>
@@ -912,7 +913,7 @@ export default function Board({
                             }}
                           >
                             {m.id === session.userId ? "You" : m.name ?? m.email}
-                            {m.role === "founder" ? " · founder" : ""}
+                            {titleFor(m.email, m.role) ? ` · ${titleFor(m.email, m.role)}` : ""}
                             {m.id === viewOwner ? " ✓" : ""}
                           </button>
                         ))}
