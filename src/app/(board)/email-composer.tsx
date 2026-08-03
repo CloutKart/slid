@@ -45,6 +45,7 @@ function fileKind(filename: string, mime: string): string {
 export default function EmailComposer({
   contact,
   canWrite,
+  ownerFirst,
   now,
   lastSent,
   followUpMode,
@@ -52,6 +53,8 @@ export default function EmailComposer({
 }: {
   contact: Contact;
   canWrite: boolean;
+  /** First name of the board's owner when observing, else null for "you". */
+  ownerFirst: string | null;
   /** Shared clock — keeps the "sent 2h ago" label pure + in sync with the board. */
   now: number;
   /** Most recent `sent` touch, so reopening the card tells you you've already emailed. */
@@ -340,7 +343,8 @@ export default function EmailComposer({
           <span className={styles.sentTick}>✓</span>
           <div style={{ minWidth: 0 }}>
             <div>
-              you already emailed {contact.name.split(" ")[0]} · {countdownTo(lastSent.at, now)}
+              {ownerFirst ?? "you"} already emailed {contact.name.split(" ")[0]} ·{" "}
+              {countdownTo(lastSent.at, now)}
             </div>
             {lastSent.body && <div className={styles.sentPreview}>{lastSent.body.slice(0, 90)}</div>}
           </div>

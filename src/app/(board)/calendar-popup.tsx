@@ -169,10 +169,13 @@ export function CalendarPicker({
 export function CalendarAgenda({
   contacts,
   now,
+  ownerFirst,
   onClose,
   onOpen,
 }: {
   contacts: Contact[];
+  /** First name of the board's owner when observing, else null for "you". */
+  ownerFirst: string | null;
   /** Shared board clock — keeps "upcoming" pure. */
   now: number;
   onClose: () => void;
@@ -196,7 +199,7 @@ export function CalendarAgenda({
       <div className={styles.calWrap} onClick={onClose}>
         <div className={styles.calPopup} onClick={(e) => e.stopPropagation()}>
           <p className="eyebrow" style={{ marginBottom: 10 }}>
-            your calendar · {upcoming.length} upcoming
+            {ownerFirst ? `${ownerFirst}'s calendar` : "your calendar"} · {upcoming.length} upcoming
           </p>
           <MonthGrid month={month} setMonth={setMonth} selected={day} dots={dots} onPick={setDay} />
           <div className={styles.calAgenda}>

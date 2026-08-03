@@ -212,6 +212,10 @@ export default function Board({
   const [highlightStage, setHighlightStage] = useState<Stage | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const [sheetId, setSheetId] = useState<string | null>(null);
+  // Set when someone tries to change something they may only look at. Without
+  // it the attempt simply does nothing, which reads as the app being broken
+  // rather than as a boundary being enforced.
+  const [blocked, setBlocked] = useState<"move" | "edit" | "add" | null>(null);
   const [editContact, setEditContact] = useState<Contact | null>(null);
   const choreoSkipFlipRef = useRef<string | null>(null);
 
@@ -221,6 +225,11 @@ export default function Board({
   // 15s, so without this a reply landing is a silent reshuffle — you see that
   // something moved, never what.
   const arrived = useArrivals(contacts);
+  // In observer mode the app is narrating somebody else's board, so the second
+  // person is simply false: "you already emailed Alena" was never true of the
+  // person reading it. Null everywhere else, where "you" is correct — including
+  // for a colleague viewing a peer, who is still a member of this board's world.
+  const ownerFirst = observing ? viewOwnerName.split(" ")[0] || viewOwnerName : null;
   const now = useNow();
   const notif = buildNotifications(contacts, ownerTasks, now);
   // Pops only when the count RISES: a badge celebrating you clearing your
@@ -272,6 +281,16 @@ export default function Board({
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+    // The server refuses every write from a read-only session (requireWriter →
+    // 403 read_only). Catching it here means any path that slips past the UI
+    // still says why, instead of failing silently.
+    if (res.status === 403) {
+      const body = await res.json().catch(() => null);
+      if (body?.error === "read_only") {
+        setBlocked("edit");
+        throw new Error("read_only");
+      }
+    }
     if (!res.ok) throw new Error("request failed");
     return res.json();
   }
@@ -588,7 +607,14 @@ export default function Board({
   const pressIdRef = useRef<string | null>(null);
   const hold = usePressHold(() => {
     const id = pressIdRef.current;
-    if (id && canWrite) setSheetId(id);
+    if (!id) return;
+    // The touch equivalent of right-click, and the same reasoning: a long press
+    // that produces nothing is indistinguishable from a bug.
+    if (!canWrite) {
+      setBlocked("edit");
+      return;
+    }
+    setSheetId(id);
   });
   const holdProps = (id: string) => ({
     ...hold.holdProps,
@@ -639,8 +665,11 @@ export default function Board({
               // Edit is how a mis-tagged card gets back into the funnel, so the
               // menu matters more here than on a pipeline card, not less.
               onContextMenu={(e) => {
-                if (!canWrite) return;
                 e.preventDefault();
+                if (!canWrite) {
+                  setBlocked("edit");
+                  return;
+                }
                 setCtxMenu({ x: e.clientX, y: e.clientY, id: c.id });
               }}
             >
@@ -809,7 +838,9 @@ export default function Board({
             </button>
             {showBell && (
               <div className={styles.bellMenu}>
-                {notif.total === 0 && <div className={styles.bellEmpty}>Nothing needs you.</div>}
+                {notif.total === 0 && (
+                  <div className={styles.bellEmpty}>Nothing needs {ownerFirst ?? "you"}.</div>
+                )}
                 <NotifGroup label="replies" items={notif.replies} onOpen={openCard} />
                 <NotifGroup label="meetings soon" items={notif.meetings} onOpen={openCard} />
                 <NotifGroup label="overdue promises" items={notif.promises} onOpen={openCard} />
@@ -860,16 +891,16 @@ export default function Board({
             search ⌘K
           </button>
 
-          {canWrite && (
-            <button
-              className="btn btn--primary"
-              onClick={() => setShowAdd(true)}
-              aria-label="Add outreach"
-              title="Add outreach"
-            >
-              {isMobile ? "+" : "+ outreach"}
-            </button>
-          )}
+          {/* Shown to a read-only session as well: hiding it answers "can I add
+              someone here?" with silence, where a click can answer it properly. */}
+          <button
+            className="btn btn--primary"
+            onClick={() => (canWrite ? setShowAdd(true) : setBlocked("add"))}
+            aria-label="Add outreach"
+            title="Add outreach"
+          >
+            {isMobile ? "+" : "+ outreach"}
+          </button>
 
           {/* Everything you don't need daily lives here. */}
           <div className={styles.bellWrap} data-pop>
@@ -993,8 +1024,14 @@ export default function Board({
 
       {view === "board" && contacts.length === 0 ? (
         <div className={styles.emptyBoard}>
-          <span className="eyebrow">your board is empty</span>
-          <span>Add your first lead and slid starts keeping the story for you.</span>
+          <span className="eyebrow">
+            {ownerFirst ? `${ownerFirst}'s board is empty` : "your board is empty"}
+          </span>
+          <span>
+            {ownerFirst
+              ? `Nothing here yet — ${ownerFirst} hasn't added a lead.`
+              : "Add your first lead and slid starts keeping the story for you."}
+          </span>
           {canWrite && (
             <div className={styles.emptyActions}>
               <button className="btn btn--primary" onClick={() => setShowAdd(true)}>
@@ -1079,8 +1116,17 @@ export default function Board({
                   <article
                     key={c.id}
                     data-card-id={c.id}
-                    draggable={canWrite}
-                    onDragStart={() => setDraggingId(c.id)}
+                    // Draggable even when read-only, so the attempt is caught
+                    // and explained rather than doing nothing at all.
+                    draggable
+                    onDragStart={(e) => {
+                      if (!canWrite) {
+                        e.preventDefault();
+                        setBlocked("move");
+                        return;
+                      }
+                      setDraggingId(c.id);
+                    }}
                     onDragEnd={() => {
                       setDraggingId(null);
                       setOverStage(null);
@@ -1093,8 +1139,11 @@ export default function Board({
                       openCard(c.id, e.currentTarget.getBoundingClientRect());
                     }}
                     onContextMenu={(e) => {
-                      if (!canWrite) return;
                       e.preventDefault();
+                      if (!canWrite) {
+                        setBlocked("edit");
+                        return;
+                      }
                       setCtxMenu({ x: e.clientX, y: e.clientY, id: c.id });
                     }}
                     className={[
@@ -1165,7 +1214,14 @@ export default function Board({
         </div>
       </>
       ) : view === "today" ? (
-        <TodayView buckets={today} canWrite={canWrite} now={now} onOpen={openCard} onSnooze={snooze} />
+        <TodayView
+          buckets={today}
+          canWrite={canWrite}
+          ownerFirst={ownerFirst}
+          now={now}
+          onOpen={openCard}
+          onSnooze={snooze}
+        />
       ) : view === "tasks" ? (
         <TasksView owner={viewOwner} canWrite={canWrite} now={now} onOpen={openCard} />
       ) : (
@@ -1215,6 +1271,7 @@ export default function Board({
           onScheduleMeeting={scheduleMeeting}
           onSetTags={setContactTags}
           onSetPlacement={setPlacement}
+          ownerFirst={ownerFirst}
           patch={patch}
         />
       )}
@@ -1241,7 +1298,13 @@ export default function Board({
       )}
 
       {showAgenda && (
-        <CalendarAgenda contacts={contacts} now={now} onClose={() => setShowAgenda(false)} onOpen={openCard} />
+        <CalendarAgenda
+          contacts={contacts}
+          now={now}
+          ownerFirst={ownerFirst}
+          onClose={() => setShowAgenda(false)}
+          onOpen={openCard}
+        />
       )}
 
       {showVoice && <VoiceModal onClose={() => setShowVoice(false)} />}
@@ -1293,6 +1356,15 @@ export default function Board({
           }}
           onDelete={() => { setCtxMenu(null); deleteCard(ctxMenu.id); }}
           onClose={() => setCtxMenu(null)}
+        />
+      )}
+
+      {blocked && (
+        <ReadOnlyNotice
+          attempt={blocked}
+          observing={observing}
+          ownerName={viewOwnerName}
+          onClose={() => setBlocked(null)}
         />
       )}
 
@@ -1447,6 +1519,7 @@ function CardExpand({
   onScheduleMeeting,
   onSetTags,
   onSetPlacement,
+  ownerFirst,
   patch,
 }: {
   contact: Contact;
@@ -1467,6 +1540,8 @@ function CardExpand({
   onScheduleMeeting: (id: string, at: Date | null) => void;
   onSetTags: (id: string, tags: string[]) => void;
   onSetPlacement: (id: string, p: Placement | null) => void;
+  /** First name of the board's owner when observing, else null for "you". */
+  ownerFirst: string | null;
   patch: (body: Record<string, unknown>) => Promise<{ contact?: Contact; event?: JournalEvent }>;
 }) {
   const [events, setEvents] = useState<JournalEvent[]>([]);
@@ -1870,6 +1945,7 @@ function CardExpand({
           <AIPanel
             contact={contact}
             canWrite={canWrite}
+            ownerFirst={ownerFirst}
             now={now}
             hideDrafts={showCompose}
             acceptingStage={accepting}
@@ -1961,6 +2037,7 @@ function CardExpand({
             <EmailComposer
               contact={contact}
               canWrite={canWrite}
+              ownerFirst={ownerFirst}
               now={now}
               lastSent={lastSent}
               followUpMode={followUpMode}
@@ -2335,12 +2412,15 @@ function EditModal({
 function TodayView({
   buckets,
   canWrite,
+  ownerFirst,
   now,
   onOpen,
   onSnooze,
 }: {
   buckets: TodayBuckets;
   canWrite: boolean;
+  /** First name of the board's owner when observing, else null for "you". */
+  ownerFirst: string | null;
   now: number;
   onOpen: (id: string) => void;
   onSnooze: (id: string, until: Date) => void;
@@ -2374,7 +2454,9 @@ function TodayView({
         </div>
       </div>
       {empty && (
-        <div className={styles.todayEmpty}>nothing needs you right now — the queue is clear.</div>
+        <div className={styles.todayEmpty}>
+          nothing needs {ownerFirst ?? "you"} right now — the queue is clear.
+        </div>
       )}
       <TodaySection title="replies to handle" tint="var(--accent)" items={buckets.replies} now={now} onOpen={onOpen} />
       <TodaySection
@@ -2481,6 +2563,72 @@ function TodaySection({
         </div>
       ))}
     </section>
+  );
+}
+
+/* ---- Read-only notice ---- */
+
+/**
+ * Why nothing happened.
+ *
+ * An observer session is enforced in the database — it owns no rows, so no write
+ * policy can match it — and the UI hides the controls that would fail. The
+ * result was that dragging a card, right-clicking one or reaching for "+
+ * outreach" did precisely nothing, which reads as a broken app rather than as a
+ * boundary. This says which boundary, in the words of what was just attempted.
+ */
+function ReadOnlyNotice({
+  attempt,
+  observing,
+  ownerName,
+  onClose,
+}: {
+  attempt: "move" | "edit" | "add";
+  /** The org label when this is a PIN observer; null for a colleague looking at
+   *  someone else's board, who is read-only for a different reason. */
+  observing: string | null;
+  ownerName: string;
+  onClose: () => void;
+}) {
+  useEscape(true, onClose);
+  const verb =
+    attempt === "move" ? "Cards can't be moved here" : attempt === "add" ? "Nothing can be added here" : "Nothing can be changed here";
+
+  return (
+    <div className={styles.modal} onClick={onClose} role="presentation">
+      <div
+        className={styles.modalCard}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="ro-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className="eyebrow" style={{ marginBottom: 8 }}>
+          {observing ? `observer mode · ${observing}` : "read-only"}
+        </p>
+        <h2 id="ro-title" style={{ fontSize: 18, margin: "0 0 8px", letterSpacing: "-0.02em" }}>
+          {verb}
+        </h2>
+        <p style={{ color: "var(--fg-dim)", fontSize: 13, margin: "0 0 18px", lineHeight: 1.5 }}>
+          {observing ? (
+            <>
+              You&rsquo;re in observer mode, which is read-only. You can open any board in{" "}
+              {observing} and read everything on it — cards, journals, tasks and stats — but
+              nothing here can be moved, edited or added. Sign in with your own account to make
+              changes.
+            </>
+          ) : (
+            <>
+              You&rsquo;re looking at {ownerName}&rsquo;s board. Their pipeline is theirs to
+              change — switch back to your own board to move, edit or add anything.
+            </>
+          )}
+        </p>
+        <button className="btn btn--primary" onClick={onClose} style={{ width: "100%" }} autoFocus>
+          Got it
+        </button>
+      </div>
+    </div>
   );
 }
 

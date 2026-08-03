@@ -48,6 +48,7 @@ async function post(body: Record<string, unknown>) {
 export default function AIPanel({
   contact,
   canWrite,
+  ownerFirst,
   now,
   hideDrafts = false,
   acceptingStage = null,
@@ -56,6 +57,8 @@ export default function AIPanel({
 }: {
   contact: Contact;
   canWrite: boolean;
+  /** First name of the board's owner when observing, else null for "you". */
+  ownerFirst: string | null;
   now: number;
   /** True when the email composer owns drafting — avoids two draft editors. */
   hideDrafts?: boolean;
@@ -356,7 +359,7 @@ export default function AIPanel({
       {!hideDrafts && !draftLocked && ai?.drafts && ai.drafts.length > 0 && (
         <div className={styles.aiBlock}>
           <p className="eyebrow" style={{ marginBottom: 4 }}>
-            draft reply — edit &amp; send from your email
+            draft reply — {ownerFirst ? `for ${ownerFirst} to send` : "edit & send from your email"}
           </p>
           <div className={styles.toneTabs}>
             {ai.drafts.map((d) => (
