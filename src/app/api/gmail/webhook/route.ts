@@ -8,6 +8,7 @@ import {
   parseDeliveryStatus,
   listAddedMessages,
   outboundVerdict,
+  parseName,
   placementOf,
   refreshAccessToken,
   type GmailNotification,
@@ -27,6 +28,7 @@ import { enrichContact } from "@/lib/ai-enrich";
 import { sendPushToOwner } from "@/lib/push";
 import { authenticatePubSubPush } from "@/lib/pubsub-auth";
 import { tagConfigFromEnv, tagsForCapturedSend } from "@/lib/outbound-tags";
+import { inboundConfigFromEnv, inboundVerdict } from "@/lib/inbound-lead";
 import type { Identity } from "@/lib/db";
 import type { AppSession } from "@/lib/session";
 
@@ -60,6 +62,7 @@ async function processNotification(note: GmailNotification): Promise<void> {
   }
 
   const tagConfig = tagConfigFromEnv();
+  const inboundConfig = inboundConfigFromEnv();
   const matched = new Set<string>();
   // Set when a message couldn't be read for a reason that might succeed later.
   // Only then do we hold the cursor back; see the updateHistoryId call below.
@@ -177,19 +180,34 @@ async function processNotification(note: GmailNotification): Promise<void> {
       });
       continue;
     }
+    // A message from someone with no card is dropped unless it looks like a
+    // person writing to a person. inboundVerdict refuses by default and says
+    // why, because the cost is lopsided: missing a lead loses one opportunity,
+    // while a Loom notification on the board costs trust in every card.
+    const lead = inboundVerdict(msg, account.email, inboundConfig);
     const result = await applyInboundReply(ownerId, {
       senderEmail: msg.fromEmail!,
+      senderName: parseName(msg.from),
       threadId: msg.threadId,
       messageId: msg.id,
       snippet: msg.body || msg.snippet,
       subject: msg.subject,
+      mayCreate: lead.create,
+      // `auto` records that a machine made this card; `inbound` records that
+      // THEY started it, which the board's tag filters can separate from
+      // outreach we chose to send.
+      tags: ["auto", "inbound"],
     });
+    if (!result.matched && !lead.create) {
+      console.log(`[gmail/webhook] not a lead (${lead.reason}): ${msg.fromEmail}`);
+    }
     if (result.matched && !result.duplicate && result.contactId) {
       matched.add(result.contactId);
+      const who = msg.from ? msg.from.replace(/<[^>]+>/, "").trim() || msg.fromEmail : msg.fromEmail;
       // Browser push for a genuinely new reply. Best-effort: a push failure must
       // never break reply ingestion.
       await sendPushToOwner(ownerId, {
-        title: `New reply — ${msg.from ? msg.from.replace(/<[^>]+>/, "").trim() || msg.fromEmail : msg.fromEmail}`,
+        title: result.created ? `New enquiry — ${who}` : `New reply — ${who}`,
         body: (msg.body || msg.snippet || "").slice(0, 160),
         url: "/",
         tag: `reply-${result.contactId}`,

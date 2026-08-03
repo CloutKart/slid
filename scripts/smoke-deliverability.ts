@@ -52,7 +52,8 @@ const txt = (...records: string[]): string[][] => records.map((r) => [r]);
 function msg(over: Partial<ParsedMessage>): ParsedMessage {
   return {
     id: "m1", threadId: "t1", from: "Lucas <lucas@x.co>", fromEmail: "lucas@x.co",
-    toRecipients: [], inReplyTo: null, subject: "Re: intro", snippet: "", body: "",
+    toRecipients: [], ccRecipients: [], inReplyTo: null, subject: "Re: intro", snippet: "", body: "",
+    bulk: { listUnsubscribe: false, listId: false, precedenceBulk: false, autoSubmitted: false },
     calendarNotice: null, deliveryStatus: null, labelIds: ["INBOX"], ...over,
   };
 }

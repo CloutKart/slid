@@ -63,6 +63,8 @@ function makeMsg(over: Partial<ParsedMessage>): ParsedMessage {
     from: "Lucas <lucas@nordicstudio.co>",
     fromEmail: "lucas@nordicstudio.co",
     toRecipients: [],
+    ccRecipients: [],
+    bulk: { listUnsubscribe: false, listId: false, precedenceBulk: false, autoSubmitted: false },
     inReplyTo: null,
     subject: "Re: intro",
     snippet: "Sounds great, what's turnaround?",

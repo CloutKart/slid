@@ -59,6 +59,20 @@ export type ParsedMessage = {
    *  Parsed by parseDeliveryStatus into the failed address + status code. */
   deliveryStatus: string | null;
   labelIds: string[];
+  /** Bulk-mail headers, lowercased and present only when the message carried
+   *  them. These are what separate "a person wrote to you" from "a system sent
+   *  you something": RFC 2919/2369 list headers and RFC 3834 auto-submitted are
+   *  the honest, provider-independent markers of machine mail. */
+  bulk: {
+    listUnsubscribe: boolean;
+    listId: boolean;
+    /** `Precedence: bulk | list | junk`. */
+    precedenceBulk: boolean;
+    /** `Auto-Submitted:` anything other than "no". */
+    autoSubmitted: boolean;
+  };
+  /** Cc:, so "was this actually addressed to me" can be answered. */
+  ccRecipients: Recipient[];
 };
 
 /** Extract a bare address from a `From` header ("Name <a@b.com>" → "a@b.com"). */
@@ -737,6 +751,8 @@ export async function getMessage(accessToken: string, id: string): Promise<Parse
   const snippet = decodeEntities(json.snippet ?? "");
   const body = json.payload ? cleanBody(extractBody(json.payload)) : "";
   const hasCalendarPart = json.payload ? !!findMimePart(json.payload, "text/calendar") : false;
+  const precedence = (header("precedence") ?? "").toLowerCase();
+  const autoSubmitted = (header("auto-submitted") ?? "").toLowerCase();
   return {
     id: json.id,
     threadId: json.threadId,
@@ -750,5 +766,12 @@ export async function getMessage(accessToken: string, id: string): Promise<Parse
     calendarNotice: parseCalendarNotice({ from, subject, hasCalendarPart }),
     deliveryStatus: json.payload ? findMimePart(json.payload, "message/delivery-status") : null,
     labelIds: json.labelIds ?? [],
+    bulk: {
+      listUnsubscribe: header("list-unsubscribe") !== null,
+      listId: header("list-id") !== null,
+      precedenceBulk: ["bulk", "list", "junk"].includes(precedence),
+      autoSubmitted: autoSubmitted !== "" && autoSubmitted !== "no",
+    },
+    ccRecipients: parseRecipients(header("cc")),
   };
 }

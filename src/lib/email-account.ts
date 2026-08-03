@@ -331,6 +331,14 @@ export type InboundReply = {
   messageId: string;
   snippet: string;
   subject?: string | null;
+  /** The sender's display name, used only when creating a card for someone we
+   *  have never contacted. */
+  senderName?: string | null;
+  /** True when this is a stranger who passed inboundVerdict — someone writing
+   *  to us unprompted. False for every ordinary reply, which must only ever be
+   *  journalled onto a card that already exists. */
+  mayCreate?: boolean;
+  tags?: string[];
 };
 
 /**
@@ -342,7 +350,7 @@ export type InboundReply = {
 export async function applyInboundReply(
   ownerId: string,
   r: InboundReply,
-): Promise<{ matched: boolean; duplicate?: boolean; contactId?: string }> {
+): Promise<{ matched: boolean; duplicate?: boolean; created?: boolean; contactId?: string }> {
   const id: Identity = { userId: ownerId, role: "member" };
   return withUser(id, async (client) => {
     const found = await client.query<{ id: string }>(
@@ -356,8 +364,36 @@ export async function applyInboundReply(
        LIMIT 1`,
       [ownerId, r.threadId, r.senderEmail],
     );
-    const contactId = found.rows[0]?.id;
-    if (!contactId) return { matched: false };
+    let contactId = found.rows[0]?.id;
+    let created = false;
+    if (!contactId) {
+      // An unmatched inbound message is dropped unless the caller has decided it
+      // is a person writing to us (see lib/inbound-lead.ts). Everything else —
+      // newsletters, notifications, receipts — leaves no trace, which is the
+      // behaviour every inbound path had before this one.
+      if (!r.mayCreate) return { matched: false };
+      const ins = await client.query<{ id: string }>(
+        // Stage 'queued', NOT 'contacted' or 'replied', and the distinction is
+        // accounting rather than taste: 'contacted' would claim we reached out,
+        // and 'replied' would count this as an answer to outreach that never
+        // happened — inflating reply rate with people who found US.
+        // `unread` is what puts it in front of you in Today.
+        `INSERT INTO contact (owner_id, name, company, channel, stage, email, gmail_thread_id, digest, tags, unread, last_activity_at)
+         VALUES ($1, $2, $3, 'email', 'queued', $4, $5, $6, $7::text[], true, now())
+         RETURNING id`,
+        [
+          ownerId,
+          recipientDisplayName({ name: r.senderName ?? null, email: r.senderEmail }),
+          companyFromEmail(r.senderEmail),
+          r.senderEmail.toLowerCase(),
+          r.threadId,
+          r.subject?.trim() || null,
+          r.tags ?? [],
+        ],
+      );
+      contactId = ins.rows[0].id;
+      created = true;
+    }
 
     const inserted = await client.query(
       `INSERT INTO journal_event (contact_id, owner_id, kind, body, external_id)
@@ -367,6 +403,10 @@ export async function applyInboundReply(
       [contactId, ownerId, r.snippet || r.subject || "(reply)", r.messageId],
     );
     if (inserted.rowCount === 0) return { matched: true, duplicate: true, contactId };
+
+    // A card we just created is already correct: moving it to 'replied' here
+    // would undo the whole point of putting it in 'queued'.
+    if (created) return { matched: true, created: true, contactId };
 
     await client.query(
       `UPDATE contact
