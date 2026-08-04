@@ -1,10 +1,15 @@
 import { redirect } from "next/navigation";
-import { auth, signIn } from "@/lib/auth";
+import { signIn } from "@/lib/auth";
+import { getAppSession } from "@/lib/session";
 import { observerEnabled } from "@/lib/observer";
 
 export default async function SignInPage() {
-  const session = await auth();
-  if (session?.user?.id) redirect("/");
+  // getAppSession, never auth(): the raw session only knows whether the cookie
+  // decodes, while this page's counterpart at "/" also enforces the observer
+  // deadline. When the two disagree they redirect at each other for ever, which
+  // is what ERR_TOO_MANY_REDIRECTS looked like from the outside.
+  const session = await getAppSession();
+  if (session) redirect(session.role === "observer" ? "/observer/members" : "/");
 
   return (
     <main

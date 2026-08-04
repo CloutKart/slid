@@ -149,3 +149,26 @@ export async function ensureObserverUser(
 
 /** How long an observer session lasts before the PIN is needed again. */
 export const OBSERVER_SESSION_MS = 8 * 60 * 60 * 1000;
+
+/**
+ * Is an observer session over?
+ *
+ * One function, used by BOTH the jwt callback and getAppSession, and that is the
+ * point rather than tidiness. When the expiry lived only in getAppSession, the
+ * raw Auth.js session still considered the cookie valid — so pages trusting
+ * auth() and pages trusting getAppSession disagreed about whether you were
+ * signed in, and redirected at each other until the browser gave up with
+ * ERR_TOO_MANY_REDIRECTS. A session may only be over in one place.
+ *
+ * A missing deadline on an observer token counts as expired: a token minted
+ * before this existed cannot be trusted to end on its own.
+ */
+export function observerExpired(
+  role: string | undefined,
+  observerUntil: number | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (role !== "observer") return false;
+  if (!observerUntil) return true;
+  return now > observerUntil;
+}

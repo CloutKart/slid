@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import type { Identity } from "@/lib/db";
+import { observerExpired } from "@/lib/observer";
 
 export type AppSession = {
   userId: string;
@@ -20,11 +21,9 @@ export type AppSession = {
 export async function getAppSession(): Promise<AppSession | null> {
   const session = await auth();
   if (!session?.user?.id) return null;
-  // An observer session carries its own deadline, enforced here rather than by
-  // cookie expiry: the cookie's lifetime is a promise the client keeps, this is
-  // one the server keeps. Past it, the PIN is required again.
-  const until = session.user.observerUntil;
-  if (session.user.role === "observer" && (!until || Date.now() > until)) return null;
+  // The same check the jwt callback makes, from the same function. Belt to its
+  // braces: a token minted before that check existed still ends here.
+  if (observerExpired(session.user.role, session.user.observerUntil)) return null;
   return {
     userId: session.user.id,
     role: session.user.role,

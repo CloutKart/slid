@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
-import { auth, signIn } from "@/lib/auth";
+import { signIn } from "@/lib/auth";
+import { getAppSession } from "@/lib/session";
 import { observerOrgs, verifyPin } from "@/lib/observer";
 import { orgLabel } from "@/lib/org";
 import ObserverForm from "./form";
@@ -13,8 +14,10 @@ import ObserverForm from "./form";
  * comes back.
  */
 export default async function ObserverPage() {
-  const session = await auth();
-  if (session?.user?.id) redirect(session.user.role === "observer" ? "/observer/members" : "/");
+  // Same reasoning as /signin: this page and /observer/members must agree about
+  // what a valid session is, or an expired observer bounces between them.
+  const session = await getAppSession();
+  if (session) redirect(session.role === "observer" ? "/observer/members" : "/");
 
   const orgs = observerOrgs().map((o) => ({
     domain: o.domain,

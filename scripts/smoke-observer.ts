@@ -8,7 +8,7 @@
  *
  * Usage: npx tsx scripts/smoke-observer.ts   (needs DATABASE_URL; run after db:apply)
  */
-import { ensureObserverUser, parseObserverPins, verifyPin } from "@/lib/observer";
+import { ensureObserverUser, observerExpired, parseObserverPins, verifyPin } from "@/lib/observer";
 import { listTeam } from "@/lib/queries";
 import { bounceStats, sentLast24h } from "@/lib/email-account";
 import { resolveViewOwner, type AppSession } from "@/lib/session";
@@ -43,6 +43,20 @@ async function main() {
     check("an entry with no pin is dropped", parseObserverPins("a.com").length === 0);
     check("an entry with an empty pin is dropped", parseObserverPins("a.com:").length === 0);
     check("first entry wins for a duplicate domain", parseObserverPins("a.com:1,a.com:2")[0].pin === "1");
+  }
+
+  console.log("\nsession expiry (pure):");
+  {
+    const now = 1_000_000;
+    check("a live observer session is not expired", observerExpired("observer", now + 60_000, now) === false);
+    check("a passed deadline is expired", observerExpired("observer", now - 1, now) === true);
+    // A token minted before the deadline existed cannot be trusted to end on
+    // its own, so it is treated as over rather than as eternal.
+    check("an observer token with no deadline is expired", observerExpired("observer", undefined, now) === true);
+    // The rule applies to observers only — a member's session has no deadline
+    // of this kind, and returning true for them would sign everyone out.
+    check("a member is never expired by this", observerExpired("member", undefined, now) === false);
+    check("nor is a founder", observerExpired("founder", null, now) === false);
   }
 
   console.log("\nPIN check + lockout (db):");

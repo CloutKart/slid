@@ -4,7 +4,7 @@ import Credentials from "next-auth/providers/credentials";
 import Google from "next-auth/providers/google";
 import { getOrCreateUser } from "@/lib/db";
 import { saveEmailAccount } from "@/lib/email-account";
-import { OBSERVER_SESSION_MS, ensureObserverUser, verifyPin } from "@/lib/observer";
+import { OBSERVER_SESSION_MS, ensureObserverUser, observerExpired, verifyPin } from "@/lib/observer";
 
 const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 // Sending is always human-initiated (you click Send in the composer) — slid never
@@ -117,6 +117,16 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       return isAllowed(user.email);
     },
     async jwt({ token, user, account }) {
+      // An observer session that has run out is over, full stop. Filtering it
+      // downstream in getAppSession left a cookie that auth() still considered
+      // valid, and any page trusting auth() then disagreed with any page
+      // trusting getAppSession — a redirect loop that only clearing cookies
+      // could break. Returning null here ends the session at its source.
+      const t = token as { role?: string; observerUntil?: number };
+      // Skipped on the sign-in request itself, where the branch below is what
+      // stamps the deadline in the first place.
+      if (!user && observerExpired(t.role, t.observerUntil)) return null;
+
       // Observer sign-in takes a different path entirely and must NOT fall
       // through to getOrCreateUser below: that helper assigns 'member', which
       // would quietly promote an observer into someone who can write.
