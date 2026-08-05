@@ -542,6 +542,46 @@ export default function Board({
     toast(`exporting ${count} ${count === 1 ? "card" : "cards"}…`);
   }
 
+  /**
+   * Apply suggestions that were already waiting.
+   *
+   * Runs on load and again the moment auto-move is switched on, because turning
+   * it on should clear the pile it was turned on for rather than only affecting
+   * the next reply. Silent when it moves nothing — a toast saying "0" on every
+   * board visit is noise.
+   */
+  async function sweepAutoMoves() {
+    try {
+      const res = await fetch("/api/auto-move", { method: "POST" });
+      if (!res.ok) return;
+      const { moved } = (await res.json()) as { moved: number };
+      if (!moved) return;
+      toast(`auto-move: ${moved} card${moved === 1 ? "" : "s"} moved forward`);
+      const board = await fetch(`/api/contacts?owner=${viewOwner}`);
+      if (board.ok) {
+        const data = await board.json();
+        if (Array.isArray(data.contacts)) setContacts(data.contacts);
+      }
+    } catch {
+      /* best effort — never let this break the board */
+    }
+  }
+
+  // On arrival, once. Not on every 15s poll: the sweep is idempotent, but
+  // repeating a write every quarter-minute to do nothing is still a write.
+  //
+  // Deferred a frame so the board paints before any of this runs — the point is
+  // to catch up quietly in the background, not to hold up the first render, and
+  // it keeps the sweep's setState out of the effect's own commit.
+  useEffect(() => {
+    if (!canWrite || !autoMove) return;
+    const t = requestAnimationFrame(() => void sweepAutoMoves());
+    return () => cancelAnimationFrame(t);
+    // autoMove is deliberately absent: switching it ON runs the sweep itself,
+    // and re-running here would do it twice.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canWrite, viewOwner]);
+
   async function toggleAutoMove() {
     const next = !autoMove;
     setAutoMove(next);
@@ -552,11 +592,12 @@ export default function Board({
         body: JSON.stringify({ autoMove: next }),
       });
       if (!res.ok) throw new Error("failed");
-      toast(
-        next
-          ? "auto-move on — replies will move cards forward on their own"
-          : "auto-move off — suggestions wait for you again",
-      );
+      if (next) {
+        toast("auto-move on — applying suggestions already on the board…");
+        await sweepAutoMoves();
+      } else {
+        toast("auto-move off — suggestions wait for you again");
+      }
     } catch {
       setAutoMove(!next);
       toast("couldn't save — auto-move unchanged", "error");

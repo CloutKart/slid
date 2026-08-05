@@ -1,6 +1,6 @@
 import { aiEnabled, analyzeReply } from "@/lib/ai";
 import { addTask, buildLeadContext, fillContactBlanks, setDigest, upsertContactAI } from "@/lib/ai-store";
-import { getAutoMove, getContact, moveCard } from "@/lib/queries";
+import { getAutoMove, getContact, moveCard, pendingSuggestions } from "@/lib/queries";
 import { STAGES, type Stage } from "@/lib/types";
 import type { AppSession } from "@/lib/session";
 
@@ -66,4 +66,33 @@ export async function enrichContact(session: AppSession, contactId: string): Pro
   } catch (err) {
     console.error("enrichContact persist failed:", err);
   }
+}
+
+/**
+ * Apply every stage suggestion already sitting on the board.
+ *
+ * Auto-move used to act only at the moment a reply was enriched, which left
+ * everything suggested BEFORE it was switched on — or before it existed —
+ * parked in Queued for ever. Turning a setting on should apply to the pile it
+ * was turned on for, not only to what happens next.
+ *
+ * Cheap and idempotent by construction: one query for the pending suggestions,
+ * and a move only where mayAutoMove agrees. Once a card has moved its stage
+ * matches the suggestion, so the next sweep skips it.
+ *
+ * Returns how many it moved, so the caller can decide whether to say anything.
+ */
+export async function sweepAutoMoves(session: AppSession): Promise<number> {
+  if (!(await getAutoMove(session.userId))) return 0;
+  const pending = await pendingSuggestions(session);
+  let moved = 0;
+  for (const p of pending) {
+    if (!mayAutoMove(p.stage, p.suggested)) continue;
+    // Sequential rather than parallel: this runs on a board visit, and a burst
+    // of writes from one page load is how you find out your connection pool is
+    // smaller than your backlog.
+    const ok = await moveCard(session, p.id, p.suggested, "auto");
+    if (ok) moved++;
+  }
+  return moved;
 }

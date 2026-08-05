@@ -167,6 +167,29 @@ export async function setAutoMove(session: AppSession, on: boolean): Promise<boo
   return res.rows[0]?.auto_move ?? false;
 }
 
+/**
+ * Cards whose AI-suggested stage is not where they currently sit.
+ *
+ * The join is on contact_ai, so a card the model never looked at is absent
+ * rather than defaulted — there is no such thing as a suggestion of "stay put".
+ */
+export async function pendingSuggestions(
+  session: AppSession,
+): Promise<{ id: string; stage: Stage; suggested: Stage }[]> {
+  return withUser(identity(session), async (client) => {
+    const res = await client.query<{ id: string; stage: Stage; suggested: Stage }>(
+      `SELECT c.id, c.stage, ca.suggested_stage AS suggested
+       FROM contact c
+       JOIN contact_ai ca ON ca.contact_id = c.id
+       WHERE c.owner_id = $1
+         AND ca.suggested_stage IS NOT NULL
+         AND ca.suggested_stage <> c.stage`,
+      [session.userId],
+    );
+    return res.rows;
+  });
+}
+
 export type UpdateContactInput = {
   name?: string;
   company?: string | null;
