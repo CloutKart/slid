@@ -171,6 +171,7 @@ export default function Board({
   viewOwnerName,
   session,
   observing,
+  autoMove: autoMoveInitial,
   team,
   onSignOut,
   onReconnect,
@@ -181,6 +182,8 @@ export default function Board({
   session: SessionInfo;
   /** The org label when this is a PIN-gated observer session, else null. */
   observing: string | null;
+  /** Whether slid applies the AI's stage suggestions without being asked. */
+  autoMove: boolean;
   team: TeamMember[];
   onSignOut: () => Promise<void>;
   onReconnect: () => Promise<void>;
@@ -216,6 +219,7 @@ export default function Board({
   // it the attempt simply does nothing, which reads as the app being broken
   // rather than as a boundary being enforced.
   const [blocked, setBlocked] = useState<"move" | "edit" | "add" | null>(null);
+  const [autoMove, setAutoMove] = useState(autoMoveInitial);
   const [editContact, setEditContact] = useState<Contact | null>(null);
   const choreoSkipFlipRef = useRef<string | null>(null);
 
@@ -536,6 +540,27 @@ export default function Board({
     }
     window.location.href = `/api/export?owner=${encodeURIComponent(viewOwner)}`;
     toast(`exporting ${count} ${count === 1 ? "card" : "cards"}…`);
+  }
+
+  async function toggleAutoMove() {
+    const next = !autoMove;
+    setAutoMove(next);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ autoMove: next }),
+      });
+      if (!res.ok) throw new Error("failed");
+      toast(
+        next
+          ? "auto-move on — replies will move cards forward on their own"
+          : "auto-move off — suggestions wait for you again",
+      );
+    } catch {
+      setAutoMove(!next);
+      toast("couldn't save — auto-move unchanged", "error");
+    }
   }
 
   async function enableGmail() {
@@ -991,6 +1016,20 @@ export default function Board({
                 {canWrite && (
                   <button
                     className={styles.menuItem}
+                    // Stays open on click: this is a switch, and the state you
+                    // just set is the thing worth seeing.
+                    onClick={() => void toggleAutoMove()}
+                    title="Apply the AI's suggested stage without asking"
+                  >
+                    auto-move{" "}
+                    <span style={{ color: autoMove ? "var(--accent)" : "var(--fg-faint)" }}>
+                      {autoMove ? "on" : "off"}
+                    </span>
+                  </button>
+                )}
+                {canWrite && (
+                  <button
+                    className={styles.menuItem}
                     onClick={() => {
                       setShowVoice(true);
                       setShowMore(false);
@@ -1272,6 +1311,7 @@ export default function Board({
           onSetTags={setContactTags}
           onSetPlacement={setPlacement}
           ownerFirst={ownerFirst}
+          autoMove={autoMove}
           patch={patch}
         />
       )}
@@ -1520,6 +1560,7 @@ function CardExpand({
   onSetTags,
   onSetPlacement,
   ownerFirst,
+  autoMove,
   patch,
 }: {
   contact: Contact;
@@ -1542,6 +1583,7 @@ function CardExpand({
   onSetPlacement: (id: string, p: Placement | null) => void;
   /** First name of the board's owner when observing, else null for "you". */
   ownerFirst: string | null;
+  autoMove: boolean;
   patch: (body: Record<string, unknown>) => Promise<{ contact?: Contact; event?: JournalEvent }>;
 }) {
   const [events, setEvents] = useState<JournalEvent[]>([]);
@@ -1946,6 +1988,7 @@ function CardExpand({
             contact={contact}
             canWrite={canWrite}
             ownerFirst={ownerFirst}
+            autoMove={autoMove}
             now={now}
             hideDrafts={showCompose}
             acceptingStage={accepting}

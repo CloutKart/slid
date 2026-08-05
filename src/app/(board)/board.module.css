@@ -2158,3 +2158,11 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   opacity: 0.5;
   transition: opacity var(--dur-slow) var(--ease-soft);
 }
+
+/* Why a suggestion is still waiting for a click while auto-move is on. */
+.aiSuggestWhy {
+  font-size: 10px;
+  color: var(--fg-faint);
+  line-height: 1.4;
+  margin-bottom: 4px;
+}

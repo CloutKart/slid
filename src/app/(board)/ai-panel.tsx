@@ -49,6 +49,7 @@ export default function AIPanel({
   contact,
   canWrite,
   ownerFirst,
+  autoMove,
   now,
   hideDrafts = false,
   acceptingStage = null,
@@ -59,6 +60,9 @@ export default function AIPanel({
   canWrite: boolean;
   /** First name of the board's owner when observing, else null for "you". */
   ownerFirst: string | null;
+  /** True when slid applies suggestions itself. A suggestion still showing here
+   *  while it is on is one auto-move deliberately declined to make. */
+  autoMove: boolean;
   now: number;
   /** True when the email composer owns drafting — avoids two draft editors. */
   hideDrafts?: boolean;
@@ -294,6 +298,13 @@ export default function AIPanel({
           }`}
         >
           <div className={styles.aiSuggestLabel}>ai suggestion</div>
+          {autoMove && (
+            // Otherwise this reads as auto-move being broken. It isn't: these
+            // are exactly the two moves it won't make unattended.
+            <div className={styles.aiSuggestWhy}>
+              auto-move only goes forwards, and never closes — this one is yours
+            </div>
+          )}
           <div className={styles.aiSuggestMove}>move to</div>
           <div
             className={styles.aiSuggestStage}

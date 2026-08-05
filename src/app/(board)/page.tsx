@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { getAppSession, resolveViewOwner } from "@/lib/session";
-import { getBoard, listTeam } from "@/lib/queries";
+import { getAutoMove, getBoard, listTeam } from "@/lib/queries";
 import { orgLabel } from "@/lib/org";
 import { signIn, signOut } from "@/lib/auth";
 import Board from "./board";
@@ -27,6 +27,7 @@ export default async function BoardPage({
   const viewOwner =
     requested === session.userId || team.some((t) => t.id === requested) ? requested : session.userId;
   const contacts = await getBoard(session, viewOwner);
+  const autoMove = await getAutoMove(session.userId);
   const viewOwnerName =
     team.find((t) => t.id === viewOwner)?.name ?? session.name ?? "You";
 
@@ -54,6 +55,7 @@ export default async function BoardPage({
         orgLabel: orgLabel(session.email, session.org),
       }}
       observing={session.role === "observer" ? (orgLabel(null, session.org) ?? session.org ?? "team") : null}
+      autoMove={autoMove}
       team={team}
       onSignOut={doSignOut}
       onReconnect={doReconnect}

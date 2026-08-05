@@ -633,3 +633,16 @@ CREATE TABLE IF NOT EXISTS observer_attempt (
   fails        int NOT NULL DEFAULT 0,
   locked_until timestamptz
 );
+
+-- ===========================================================================
+-- Phase 14 — auto-move. Additive, idempotent.
+-- ===========================================================================
+-- Opt-in: apply the AI's suggested stage without waiting for a click.
+--
+-- Off by default, and it stays a choice rather than a default, because stage is
+-- not only where a card sits. It sets the follow-up cadence (queued 2d,
+-- contacted 3d, replied 2d, meeting 5d), it drives Today's due list, and reply
+-- rate and win rate are computed from it. A wrong automatic move edits all
+-- three silently. Every automatic move is journalled for that reason — so the
+-- board can always say who moved a card and why.
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS auto_move boolean NOT NULL DEFAULT false;

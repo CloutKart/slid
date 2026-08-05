@@ -13,6 +13,7 @@
  */
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { mayAutoMove } from "@/lib/ai-enrich";
 import {
   analyzeReply,
   buildAnalyzePrompt,
@@ -145,6 +146,28 @@ function startStub(): Promise<{ server: Server; url: string }> {
 }
 
 async function main() {
+  console.log("auto-move: which suggestions slid may apply itself:");
+  {
+    // Forwards is fine — that is the whole point.
+    check("queued → contacted", mayAutoMove("queued", "contacted") === true);
+    check("contacted → replied", mayAutoMove("contacted", "replied") === true);
+    check("replied → meeting", mayAutoMove("replied", "meeting") === true);
+    check("skipping a stage forwards is still forwards", mayAutoMove("queued", "meeting") === true);
+
+    // Closing a deal is a fact about the world that a person knows and an email
+    // rarely states — and it is the figure everyone quotes.
+    check("never to won, even from meeting", mayAutoMove("meeting", "won") === false);
+    check("nor from anywhere else", mayAutoMove("queued", "won") === false);
+
+    // Backwards usually means the model misread a thread, not that the
+    // relationship regressed — and it silently resets the follow-up clock.
+    check("never backwards", mayAutoMove("meeting", "contacted") === false);
+    check("nor one step back", mayAutoMove("replied", "contacted") === false);
+
+    check("a no-op is not a move", mayAutoMove("replied", "replied") === false);
+  }
+
+
   console.log("pure parsers:");
   check("parseJson strips ```json fences", (parseJson('```json\n{"a":1}\n```') as { a: number })?.a === 1);
   check("parseJson returns null on garbage", parseJson("not json at all") === null);

@@ -125,6 +125,10 @@ export async function moveCard(
   session: AppSession,
   contactId: string,
   toStage: Stage,
+  /** "auto" when slid applied an AI suggestion unattended. The journal has to
+   *  distinguish the two: a card that moved on its own and a card someone moved
+   *  look identical afterwards, and only one of them is worth questioning. */
+  by: "user" | "auto" = "user",
 ): Promise<Contact | null> {
   return withUser(identity(session), async (client) => {
     const res = await client.query<Contact>(
@@ -134,10 +138,33 @@ export async function moveCard(
     if (res.rowCount === 0) return null;
     await client.query(
       `INSERT INTO journal_event (contact_id, owner_id, kind, body) VALUES ($1, $2, 'moved', $3)`,
-      [contactId, session.userId, `Moved to ${toStage}`],
+      [contactId, session.userId, by === "auto" ? `Moved to ${toStage} automatically (ai suggestion)` : `Moved to ${toStage}`],
     );
     return res.rows[0];
   });
+}
+
+/**
+ * Whether this owner has asked slid to apply AI stage suggestions itself.
+ *
+ * Read on the webhook path, which has no session — hence the plain owner id and
+ * the unscoped pool, the same shape as ownerForMailbox. app_user is not
+ * RLS-scoped, and this is the owner's own flag either way.
+ */
+export async function getAutoMove(ownerId: string): Promise<boolean> {
+  const res = await pool().query<{ auto_move: boolean }>(
+    `SELECT auto_move FROM app_user WHERE id = $1`,
+    [ownerId],
+  );
+  return res.rows[0]?.auto_move ?? false;
+}
+
+export async function setAutoMove(session: AppSession, on: boolean): Promise<boolean> {
+  const res = await pool().query<{ auto_move: boolean }>(
+    `UPDATE app_user SET auto_move = $2 WHERE id = $1 RETURNING auto_move`,
+    [session.userId, on],
+  );
+  return res.rows[0]?.auto_move ?? false;
 }
 
 export type UpdateContactInput = {
