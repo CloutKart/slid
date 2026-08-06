@@ -56,8 +56,19 @@ function getClockSnapshot(): number {
   return clockSnapshot;
 }
 
-function useNow(): number {
-  return useSyncExternalStore(subscribeClock, getClockSnapshot, getClockSnapshot);
+/**
+ * The clock, as a store rather than state, so every relative time on the board
+ * ticks off one subscription.
+ *
+ * The server snapshot is the server's own `Date.now()`, handed down as a prop —
+ * NOT this module's. React renders the hydrating pass from getServerSnapshot,
+ * so if that read the client's clock it would disagree with the HTML by however
+ * long the request took, and every "19m ago" on the board would be a hydration
+ * mismatch that throws the whole tree away and re-renders it.
+ */
+function useNow(serverNow: number): number {
+  const server = useCallback(() => serverNow, [serverNow]);
+  return useSyncExternalStore(subscribeClock, getClockSnapshot, server);
 }
 
 const STAGE_META: Record<Stage, { label: string; num: string; tick: string }> = {
@@ -173,6 +184,7 @@ export default function Board({
   session,
   observing,
   autoMove: autoMoveInitial,
+  serverNow,
   team,
   onSignOut,
   onReconnect,
@@ -185,6 +197,9 @@ export default function Board({
   observing: string | null;
   /** Whether slid applies the AI's stage suggestions without being asked. */
   autoMove: boolean;
+  /** The server's clock at render time. Every relative time on the board is
+   *  measured from it until the client's own clock takes over. */
+  serverNow: number;
   team: TeamMember[];
   onSignOut: () => Promise<void>;
   onReconnect: () => Promise<void>;
@@ -235,7 +250,7 @@ export default function Board({
   // person reading it. Null everywhere else, where "you" is correct — including
   // for a colleague viewing a peer, who is still a member of this board's world.
   const ownerFirst = observing ? viewOwnerName.split(" ")[0] || viewOwnerName : null;
-  const now = useNow();
+  const now = useNow(serverNow);
   const notif = buildNotifications(contacts, ownerTasks, now);
   // Pops only when the count RISES: a badge celebrating you clearing your
   // unreads is confetti for doing the washing up.

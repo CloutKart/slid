@@ -2174,19 +2174,78 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
 }
 
 /* ---- AI log ---- */
+/* One block per card. The gap between groups is what does the separating, so
+   the rows inside can stay tight without the whole panel reading as one list. */
+.aiGroup { margin-bottom: 22px; }
+.aiGroupHead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-bottom: 6px;
+}
+.aiGroupName {
+  /* A button, so it has to be un-buttoned back to text. */
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.aiGroupName:hover { color: var(--accent); }
+/* Deleted-card groups render the same element as a span, which must not look
+   clickable. `button` styling above is the only thing that would say it is. */
+span.aiGroupName { color: var(--fg-faint); cursor: default; }
+.aiGroupCo { color: var(--fg-faint); font-weight: 400; }
+.aiGroupCount {
+  font-size: 11px;
+  color: var(--fg-faint);
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.aiGroupAgo {
+  font-size: 11px;
+  color: var(--fg-faint);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* The rail. A left border rather than a `└` character, because a row that wraps
+   onto two lines has to keep the rail beside both of them. */
+.aiGroupBody {
+  border-left: 1px solid var(--border-soft);
+  padding-left: 12px;
+}
+.aiGroupTrim {
+  font-size: 11px;
+  color: var(--fg-faint);
+  padding: 8px 2px 0;
+}
+
 .aiLogRow {
   display: flex;
   align-items: baseline;
   gap: 10px;
-  padding: 9px 2px;
+  padding: 7px 2px;
   border-bottom: 1px solid var(--border-soft);
   font-size: 13px;
 }
+.aiGroupBody .aiLogRow:last-of-type { border-bottom: none; }
 .aiLogTime {
   color: var(--fg-faint);
   font-size: 11px;
-  width: 44px;
+  /* Not a fixed width: a row from a previous day carries its date here too, and
+     clipping the date to fit today's four characters would hide the day. */
   flex: none;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .aiLogSummary { flex: 1; min-width: 0; }
@@ -2200,4 +2259,22 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   letter-spacing: 0.04em;
   flex: none;
 }
-.aiLogGone { color: var(--fg-faint); font-size: 11px; flex: none; }
+
+/* Its own media block, and it has to live HERE rather than with the other
+   phone rules further up: these override declarations of equal specificity, so
+   the one that comes later in the file wins regardless of the media query. */
+@media (max-width: 720px) {
+  /* A group header is name + count + "14m ago". At this width the name is the
+     part worth reading in full, so the other two wrap under it rather than
+     squeezing it into an ellipsis. */
+  .aiGroupHead { flex-wrap: wrap; }
+  .aiGroupName {
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+  .aiGroupCount { margin-left: 0; }
+  .aiGroupBody { padding-left: 10px; }
+  /* A summary that wraps pushes its chips onto a line of their own, which still
+     beats a row that scrolls sideways. */
+  .aiLogRow { flex-wrap: wrap; }
+}

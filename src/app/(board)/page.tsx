@@ -56,6 +56,7 @@ export default async function BoardPage({
       }}
       observing={session.role === "observer" ? (orgLabel(null, session.org) ?? session.org ?? "team") : null}
       autoMove={autoMove}
+      serverNow={Date.now()}
       team={team}
       onSignOut={doSignOut}
       onReconnect={doReconnect}

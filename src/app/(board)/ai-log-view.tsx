@@ -1,23 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { AiLogRow } from "@/lib/ai-log";
+import type { AiLogGroup, AiLogRow } from "@/lib/ai-log";
 import styles from "./board.module.css";
 
 /**
- * What braincell did, in order.
+ * What braincell did, grouped by the card it happened to.
  *
  * "braincell" is what the AI is called in the UI; the code, the tables and the
  * routes stay `ai_*`, the same split ORG_LABELS makes between a domain and what
  * a company calls itself.
  *
- * The panel exists because braincell now writes to the board unprompted —
- * rewriting summaries, adding tasks, filling fields, moving cards — and none of
- * that was legible anywhere. Two things make this a log rather than a feed:
+ * Grouped by contact rather than by day, because "what has braincell done to
+ * this lead" is the question people arrive with — a chronological feed makes
+ * you collect one card's four entries out of fifteen interleaved ones.
+ *
+ * Two things still make it a log rather than a feed:
  *
  *  - it shows what it DIDN'T do. A declined move and a failed call are entries,
- *    because "the AI did nothing" and "the AI tried and failed" look identical
- *    from the board and only one is worth chasing.
+ *    because "braincell did nothing" and "braincell tried and failed" look
+ *    identical from the board and only one is worth chasing.
  *  - every row says whether slid decided (`auto`) or you asked (`you asked`),
  *    which is the distinction the whole panel is for.
  */
@@ -30,20 +32,27 @@ const OUTCOME: Record<AiLogRow["outcome"], { label: string; color: string } | nu
   noop: { label: "no change", color: "var(--fg-faint)" },
 };
 
-function dayLabel(iso: string, now: number): string {
-  const d = new Date(iso);
-  const today = new Date(now);
-  const isSame = (a: Date, b: Date) => a.toDateString() === b.toDateString();
-  if (isSame(d, today)) return "today";
-  const yesterday = new Date(now - 86_400_000);
-  if (isSame(d, yesterday)) return "yesterday";
-  return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
-}
-
 // 24-hour: a log column is fixed-width, and "09:17 PM" wraps where "21:17"
 // doesn't. Tabular figures keep the column aligned as the minutes change.
 const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+
+/** A group can span days, so a row from before today has to say which day.
+ *  Today's rows don't — the header already carries how recent the group is. */
+function stamp(iso: string, now: number): string {
+  const d = new Date(iso);
+  if (d.toDateString() === new Date(now).toDateString()) return clock(iso);
+  return `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${clock(iso)}`;
+}
+
+function ago(iso: string, now: number): string {
+  const s = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86_400) return `${Math.round(s / 3600)}h ago`;
+  const d = Math.round(s / 86_400);
+  return d < 14 ? `${d}d ago` : `${Math.round(d / 7)}w ago`;
+}
 
 export default function AiLogView({
   owner,
@@ -56,32 +65,35 @@ export default function AiLogView({
   now: number;
   onOpen: (id: string) => void;
 }) {
-  const [rows, setRows] = useState<AiLogRow[] | null>(null);
+  const [groups, setGroups] = useState<AiLogGroup[] | null>(null);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async (before?: string) => {
-    const qs = new URLSearchParams({ owner });
-    if (before) qs.set("before", before);
-    const res = await fetch(`/api/ai-log?${qs}`);
-    if (!res.ok) return [];
-    const { events } = (await res.json()) as { events: AiLogRow[] };
-    return events;
-  }, [owner]);
+  const load = useCallback(
+    async (before?: string) => {
+      const qs = new URLSearchParams({ owner });
+      if (before) qs.set("before", before);
+      const res = await fetch(`/api/ai-log?${qs}`);
+      if (!res.ok) return [];
+      const body = (await res.json()) as { groups: AiLogGroup[] };
+      return body.groups;
+    },
+    [owner],
+  );
 
   useEffect(() => {
     let active = true;
-    load().then((events) => {
+    load().then((gs) => {
       if (!active) return;
-      setRows(events);
-      setMore(events.length === 200);
+      setGroups(gs);
+      setMore(gs.length === 25);
     });
     return () => {
       active = false;
     };
   }, [load]);
 
-  if (rows === null) {
+  if (groups === null) {
     return (
       <div className={styles.today}>
         <div className={styles.todayEmpty}>loading…</div>
@@ -89,7 +101,7 @@ export default function AiLogView({
     );
   }
 
-  if (rows.length === 0) {
+  if (groups.length === 0) {
     return (
       <div className={styles.today}>
         <div className={styles.todayHead}>
@@ -105,15 +117,7 @@ export default function AiLogView({
     );
   }
 
-  // Grouped by day, newest first. The rows arrive in that order already, so the
-  // grouping is a fold rather than a sort.
-  const days: { label: string; items: AiLogRow[] }[] = [];
-  for (const r of rows) {
-    const label = dayLabel(r.created_at, now);
-    const last = days[days.length - 1];
-    if (last && last.label === label) last.items.push(r);
-    else days.push({ label, items: [r] });
-  }
+  const shown = groups.flatMap((g) => g.events);
 
   return (
     <div className={styles.today}>
@@ -121,54 +125,66 @@ export default function AiLogView({
         <span className={styles.todayDate}>braincell</span>
         <div className={styles.summaryChips}>
           <span className={styles.summaryChip}>
-            {rows.filter((r) => r.source === "auto").length} on its own
+            {shown.filter((r) => r.source === "auto").length} on its own
           </span>
           <span className={styles.summaryChip}>
-            {rows.filter((r) => r.source === "user").length} you asked for
+            {shown.filter((r) => r.source === "user").length} you asked for
           </span>
         </div>
       </div>
 
-      {days.map((day) => (
-        <section key={day.label} className={styles.todaySection}>
-          <div className={styles.todaySectionHead}>
-            <span className={styles.tick} style={{ background: "var(--border)", minHeight: 12 }} />
-            <span className="eyebrow">{day.label}</span>
-            <span className={styles.columnCount}>{day.items.length}</span>
+      {groups.map((g, gi) => (
+        <section
+          key={g.contactId ?? "deleted"}
+          className={`${styles.aiGroup} ${styles.rowIn}`}
+          style={{ animationDelay: `${Math.min(gi, 4) * 45}ms` }}
+        >
+          <div className={styles.aiGroupHead}>
+            {g.contactId ? (
+              <button className={styles.aiGroupName} onClick={() => onOpen(g.contactId!)}>
+                {g.contactName ?? "open card"}
+                {g.company && <span className={styles.aiGroupCo}> · {g.company}</span>}
+              </button>
+            ) : (
+              // The card is gone; the summaries still name whom they were about,
+              // which is why the name was written into them at log time.
+              <span className={styles.aiGroupName}>deleted cards</span>
+            )}
+            <span className={styles.aiGroupCount}>
+              {g.total} action{g.total === 1 ? "" : "s"}
+            </span>
+            <span className={styles.aiGroupAgo}>{ago(g.lastAt, now)}</span>
           </div>
-          {day.items.map((r, i) => {
-            const chip = OUTCOME[r.outcome];
-            return (
-              <div
-                key={r.id}
-                className={`${styles.aiLogRow} ${styles.rowIn}`}
-                style={{ animationDelay: `${Math.min(i, 4) * 45}ms` }}
-              >
-                <span className={styles.aiLogTime}>{clock(r.created_at)}</span>
-                <span className={styles.aiLogSummary}>{r.summary}</span>
-                {chip && (
-                  <span className={styles.aiLogChip} style={{ color: chip.color }}>
-                    {chip.label}
+
+          <div className={styles.aiGroupBody}>
+            {g.events.map((r) => {
+              const chip = OUTCOME[r.outcome];
+              return (
+                <div key={r.id} className={styles.aiLogRow}>
+                  <span className={styles.aiLogTime}>{stamp(r.created_at, now)}</span>
+                  <span className={styles.aiLogSummary}>{r.summary}</span>
+                  {chip && (
+                    <span className={styles.aiLogChip} style={{ color: chip.color }}>
+                      {chip.label}
+                    </span>
+                  )}
+                  <span
+                    className={styles.aiLogSource}
+                    style={{ color: r.source === "auto" ? "var(--accent)" : "var(--fg-faint)" }}
+                  >
+                    {r.source === "auto" ? "auto" : "you asked"}
                   </span>
-                )}
-                <span
-                  className={styles.aiLogSource}
-                  style={{ color: r.source === "auto" ? "var(--accent)" : "var(--fg-faint)" }}
-                >
-                  {r.source === "auto" ? "auto" : "you asked"}
-                </span>
-                {/* Null once the card is deleted — the summary still names them,
-                    which is why it was written with the name in it. */}
-                {r.contact_id ? (
-                  <button className={styles.taskRef} onClick={() => onOpen(r.contact_id!)}>
-                    {r.contact_name ?? "open"}
-                  </button>
-                ) : (
-                  <span className={styles.aiLogGone}>card deleted</span>
-                )}
+                </div>
+              );
+            })}
+            {/* The count comes from the aggregate, so it is the truth rather than
+                the size of the page. Say so plainly when the two differ. */}
+            {g.total > g.events.length && (
+              <div className={styles.aiGroupTrim}>
+                showing the last {g.events.length} of {g.total}
               </div>
-            );
-          })}
+            )}
+          </div>
         </section>
       ))}
 
@@ -178,9 +194,9 @@ export default function AiLogView({
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            const next = await load(rows[rows.length - 1]?.created_at);
-            setRows([...rows, ...next]);
-            setMore(next.length === 200);
+            const next = await load(groups[groups.length - 1]?.lastAt);
+            setGroups([...groups, ...next]);
+            setMore(next.length === 25);
             setBusy(false);
           }}
         >

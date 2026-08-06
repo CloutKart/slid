@@ -6,9 +6,12 @@
  * outlives the cards it describes, that it records refusals and failures, and
  * that failing to write it can never break the thing being written about.
  *
+ * Since the panel groups by contact, it also covers the grouping itself — the
+ * counts, the deleted-card group, and paging by group rather than by row.
+ *
  * Usage: npx tsx scripts/smoke-ailog.ts   (needs DATABASE_URL)
  */
-import { listAiEvents, logAi } from "@/lib/ai-log";
+import { listAiGroups, logAi, type AiLogGroup, type AiLogRow } from "@/lib/ai-log";
 import { declineReason, mayAutoMove } from "@/lib/ai-enrich";
 import { addContact, deleteContact } from "@/lib/queries";
 import { pool } from "@/lib/db";
@@ -27,6 +30,18 @@ let failures = 0;
 function check(label: string, ok: boolean) {
   console.log(`  ${ok ? "✓" : "✗"} ${label}`);
   if (!ok) failures++;
+}
+
+/** pg hands back timestamptz as a Date, so two equal instants are two objects.
+ *  Compare the instant. (Over the wire they are ISO strings, which is why the
+ *  row type calls them strings.) */
+const at = (t: string) => new Date(t).getTime();
+
+/** The substance assertions are about entries, not about grouping, so they read
+ *  the groups back as one flat list. */
+async function allEvents(limit = 100): Promise<AiLogRow[]> {
+  const groups = await listAiGroups(ALICE, ALICE_ID, limit);
+  return groups.flatMap((g) => g.events);
 }
 
 async function main() {
@@ -52,12 +67,12 @@ async function main() {
       summary: "Rewrote Doomed Lead's summary",
     });
 
-    const before = (await listAiEvents(ALICE, ALICE_ID)).find((e) => e.contact_id === card.id);
-    check("the entry is there while the card is", !!before);
-    check("and joins the contact's name for the panel", before?.contact_name === "Doomed Lead");
+    const live = (await listAiGroups(ALICE, ALICE_ID, 100)).find((g) => g.contactId === card.id);
+    check("the entry is there while the card is", live?.events.length === 1);
+    check("and joins the contact's name for the panel", live?.contactName === "Doomed Lead");
 
     await deleteContact(ALICE, card.id);
-    const after = (await listAiEvents(ALICE, ALICE_ID)).find((e) => e.summary === "Rewrote Doomed Lead's summary");
+    const after = (await allEvents()).find((e) => e.summary === "Rewrote Doomed Lead's summary");
     // The property that makes this a log: deleting the subject must not erase
     // the record of what was done to it.
     check("the entry survives the card's deletion", !!after);
@@ -76,25 +91,123 @@ async function main() {
       action: "analyze", outcome: "failed", source: "auto",
       summary: `Couldn't read Someone ${uniq}'s reply`,
     });
-    const rows = await listAiEvents(ALICE, ALICE_ID);
+    const rows = await allEvents();
     check("a declined move is an entry", rows.some((r) => r.outcome === "declined" && r.summary.includes(String(uniq))));
     check("a failure is an entry", rows.some((r) => r.outcome === "failed" && r.summary.includes(String(uniq))));
     check("both are attributable to slid, not to a person",
       rows.filter((r) => r.summary.includes(String(uniq))).every((r) => r.source === "auto"));
   }
 
-  console.log("\nordering and paging:");
+  console.log("\ngrouping is by card, and complete:");
   {
-    const rows = await listAiEvents(ALICE, ALICE_ID, 5);
-    check("newest first", rows.every((r, i) => i === 0 || rows[i - 1].created_at >= r.created_at));
-    check("the limit is honoured", rows.length <= 5);
-    if (rows.length > 1) {
-      const next = await listAiEvents(ALICE, ALICE_ID, 5, rows[rows.length - 1].created_at);
-      // A cursor, not an offset: the log grows at the head, and an offset would
-      // start skipping rows the moment anything new arrived mid-scroll.
-      check("the cursor returns strictly older rows",
-        next.every((r) => r.created_at < rows[rows.length - 1].created_at));
+    const uniq = Date.now();
+    const cards = [];
+    for (const name of ["Group A", "Group B", "Group C"]) {
+      cards.push(await addContact(ALICE, {
+        name: `${name} ${uniq}`, channel: "email", email: `${name.replace(" ", "")}${uniq}@x.test`, hook: "h",
+      }));
     }
+    // Interleaved on purpose: if the query ordered rows before grouping them,
+    // this is the shape that would split a contact across two blocks.
+    for (let i = 0; i < 3; i++) {
+      for (const c of cards) {
+        await logAi(ALICE, {
+          action: "digest", outcome: "changed", source: "auto", contactId: c.id,
+          summary: `pass ${i} for ${c.name}`,
+        });
+      }
+    }
+
+    const groups = await listAiGroups(ALICE, ALICE_ID, 100);
+    const mine = cards.map((c) => groups.filter((g) => g.contactId === c.id));
+    check("each card appears exactly once", mine.every((gs) => gs.length === 1));
+    check("with all of its entries in that one group",
+      mine.every((gs) => gs[0]?.events.length === 3));
+    check("groups run most-recently-touched first",
+      groups.every((g, i) => i === 0 || groups[i - 1].lastAt >= g.lastAt));
+    check("and entries inside a group run newest first",
+      groups.every((g) => g.events.every((e, i) => i === 0 || g.events[i - 1].created_at >= e.created_at)));
+    check("the group's lastAt is its newest entry",
+      groups.every((g) => at(g.lastAt) === at(g.events[0]!.created_at)));
+
+    for (const c of cards) await deleteContact(ALICE, c.id);
+  }
+
+  console.log("\nthe count is the truth, not the size of the page:");
+  {
+    const uniq = Date.now();
+    const card = await addContact(ALICE, {
+      name: `Busy Lead ${uniq}`, channel: "email", email: `busy${uniq}@x.test`, hook: "h",
+    });
+    for (let i = 0; i < 25; i++) {
+      await logAi(ALICE, {
+        action: "digest", outcome: "changed", source: "auto", contactId: card.id,
+        summary: `busy entry ${i}`,
+      });
+    }
+    const g = (await listAiGroups(ALICE, ALICE_ID, 100)).find((x) => x.contactId === card.id);
+    // The property the client-side fold could not have had: a count that comes
+    // from the aggregate rather than from however many rows arrived.
+    check("a card with 25 actions says 25", g?.total === 25);
+    check("while returning the last 20", g?.events.length === 20);
+    check("and those are the newest 20", g?.events[0]?.summary === "busy entry 24");
+
+    await deleteContact(ALICE, card.id);
+  }
+
+  console.log("\ndeleted cards share one group:");
+  {
+    const uniq = Date.now();
+    const summaries: string[] = [];
+    for (const name of ["Gone One", "Gone Two"]) {
+      const c = await addContact(ALICE, {
+        name: `${name} ${uniq}`, channel: "email", email: `${name.replace(" ", "")}${uniq}@x.test`, hook: "h",
+      });
+      const s = `${name} ${uniq} was summarised`;
+      summaries.push(s);
+      await logAi(ALICE, { action: "digest", outcome: "changed", source: "auto", contactId: c.id, summary: s });
+      await deleteContact(ALICE, c.id);
+    }
+
+    const groups = await listAiGroups(ALICE, ALICE_ID, 100);
+    const holding = summaries.map((s) => groups.find((g) => g.events.some((e) => e.summary === s)));
+    check("both entries survive their cards", holding.every(Boolean));
+    // The IS NOT DISTINCT FROM case. An equality join would have dropped every
+    // one of these rows, because NULL = NULL is never true.
+    check("they are in the same group", holding[0] === holding[1]);
+    check("and that group is the deleted one", holding[0]?.contactId === null);
+  }
+
+  console.log("\npaging is by group, not by row:");
+  {
+    // Its own cards, kept alive: every other block deletes what it made, so
+    // without these there would be one group (the deleted one) and nothing to
+    // page through.
+    const uniq = Date.now();
+    for (const name of ["Page One", "Page Two", "Page Three", "Page Four"]) {
+      const c = await addContact(ALICE, {
+        name: `${name} ${uniq}`, channel: "email", email: `${name.replace(/ /g, "")}${uniq}@x.test`, hook: "h",
+      });
+      for (let i = 0; i < 2; i++) {
+        await logAi(ALICE, {
+          action: "digest", outcome: "changed", source: "auto", contactId: c.id,
+          summary: `${name} entry ${i}`,
+        });
+      }
+    }
+
+    const page1 = await listAiGroups(ALICE, ALICE_ID, 2);
+    check("the group limit is honoured", page1.length === 2);
+    const cursor = page1[page1.length - 1]!.lastAt;
+    const page2 = await listAiGroups(ALICE, ALICE_ID, 2, cursor);
+    const seen = new Set(page1.map((g: AiLogGroup) => String(g.contactId)));
+    check("page two is not empty", page2.length === 2);
+    // A group straddling the boundary is the failure this shape exists to
+    // prevent: it would show up twice, with two different counts.
+    check("no card appears on both pages", page2.every((g) => !seen.has(String(g.contactId))));
+    check("every group on page two is older", page2.every((g) => at(g.lastAt) < at(cursor)));
+    check("and each still carries its whole count",
+      page2.every((g) => g.total >= g.events.length && g.total > 0));
   }
 
   console.log("\nlogging cannot break the thing it logs:");
@@ -113,7 +226,7 @@ async function main() {
       threw = true;
     }
     check("an unwritable entry is swallowed, not thrown", !threw);
-    const rows = await listAiEvents(ALICE, ALICE_ID);
+    const rows = await allEvents();
     check("and nothing was written", !rows.some((r) => r.summary === "should not throw"));
   }
 
