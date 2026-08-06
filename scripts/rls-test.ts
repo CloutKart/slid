@@ -16,6 +16,8 @@
  *  - observer mode: a PIN-gated identity that owns nothing reads its own org's
  *    boards, reads nothing of another org, cannot write ANY table, never sees a
  *    mailbox, and cannot be impersonated by claiming the role in a GUC
+ *  - the AI log inherits the pipeline's boundary exactly, and nobody can forge
+ *    an entry onto someone else's board
  *  - with no identity set, every table returns zero rows
  */
 import { Client, type QueryResultRow } from "pg";
@@ -292,6 +294,62 @@ async function main() {
       check("and still reads their own board", own.every((r) => r.owner_id === BOB));
     });
 
+    console.log("ai log inherits the board's boundary:");
+    // The log describes a private pipeline, so it must not be readable by
+    // anyone who could not read the pipeline itself.
+    await asUser(client, ALICE, "member", async () => {
+      await client.query(
+        `INSERT INTO ai_event (owner_id, action, outcome, source, summary)
+         VALUES ($1, 'digest', 'changed', 'auto', 'Rewrote a summary')`,
+        [ALICE],
+      );
+      const mine = await rows<{ owner_id: string }>(client, "SELECT owner_id FROM ai_event");
+      check("a member reads their own entries", mine.length > 0 && mine.every((r) => r.owner_id === ALICE));
+    });
+
+    await asUser(client, BOB, "member", async () => {
+      const hers = await rows(client, "SELECT id FROM ai_event WHERE owner_id = $1", [ALICE]);
+      check("another member reads none of them", hers.length === 0);
+      // Writing someone else's log would let anyone forge a record of what the
+      // AI "did" on a board they cannot even read.
+      let forged = false;
+      try {
+        await client.query(
+          `INSERT INTO ai_event (owner_id, action, outcome, source, summary)
+           VALUES ($1, 'move', 'changed', 'auto', 'forged')`,
+          [ALICE],
+        );
+        forged = true;
+      } catch {
+        /* refused */
+      }
+      check("and cannot write into them", !forged);
+    });
+
+    await asUser(client, FOUNDER, "founder", async () => {
+      const any = await rows(client, "SELECT id FROM ai_event WHERE owner_id = $1", [ALICE]);
+      check("a founder reads any board's log", any.length > 0);
+    });
+
+    await asUser(client, OBSERVER, "observer", async () => {
+      const own = await rows(client, "SELECT id FROM ai_event WHERE owner_id = $1", [ALICE]);
+      check("an observer reads its own org's log", own.length > 0);
+      const other = await rows(client, "SELECT id FROM ai_event WHERE owner_id = $1", [CAROL]);
+      check("and none of the other org's", other.length === 0);
+      let wrote = false;
+      try {
+        await client.query(
+          `INSERT INTO ai_event (owner_id, action, outcome, source, summary)
+           VALUES ($1, 'move', 'changed', 'auto', 'observer forged')`,
+          [ALICE],
+        );
+        wrote = true;
+      } catch {
+        /* refused */
+      }
+      check("and writes nothing, as everywhere else", !wrote);
+    });
+
     console.log("no identity set:");
     await asUser(client, null, null, async () => {
       const c = await rows(client, "SELECT id FROM contact");
@@ -304,6 +362,8 @@ async function main() {
       check("email_account returns zero rows", m.length === 0);
       check("task + contact_ai return zero rows", t.length === 0 && a.length === 0);
       check("push_subscription + attachment return zero rows", p.length === 0 && at.length === 0);
+      const ai = await rows(client, "SELECT id FROM ai_event");
+      check("ai_event returns zero rows", ai.length === 0);
     });
   } finally {
     await client.end();

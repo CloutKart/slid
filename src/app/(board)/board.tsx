@@ -13,6 +13,7 @@ import { checkTemplated } from "@/lib/guardrail";
 import { COMMAND_HELP, parseCommand } from "@/lib/journal-commands";
 import AIPanel from "./ai-panel";
 import AnalyticsView from "./analytics-view";
+import AiLogView from "./ai-log-view";
 import TasksView from "./tasks-view";
 import EmailComposer from "./email-composer";
 import VoiceModal from "./voice-modal";
@@ -198,7 +199,7 @@ export default function Board({
   const [overStage, setOverStage] = useState<Stage | null>(null);
   const [gmail, setGmail] = useState<GmailStatus | null>(null);
   const [gmailBusy, setGmailBusy] = useState(false);
-  const [view, setView] = useState<"board" | "today" | "tasks" | "stats">("board");
+  const [view, setView] = useState<"board" | "today" | "tasks" | "stats" | "ai">("board");
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -804,6 +805,13 @@ export default function Board({
           >
             stats
           </button>
+          <button
+            className={view === "ai" ? styles.viewActive : styles.viewBtn}
+            onClick={() => setView("ai")}
+            title="What the AI did"
+          >
+            ai
+          </button>
         </div>
 
         <div className={styles.spacer} />
@@ -1260,6 +1268,9 @@ export default function Board({
                           {c.placement}
                         </span>
                       )}
+                      {/* The same figure Today and the aside columns show, from
+                          the same helper, so the board agrees with itself. */}
+                      <span className={styles.cardAge}>{relativeTime(c.last_activity_at, now)}</span>
                       {c.unread ? (
                         <span className={styles.unreadDot} title="Unread reply" />
                       ) : isDueForFollowup(c, now) ? (
@@ -1304,6 +1315,8 @@ export default function Board({
         />
       ) : view === "tasks" ? (
         <TasksView owner={viewOwner} canWrite={canWrite} now={now} onOpen={openCard} />
+      ) : view === "ai" ? (
+        <AiLogView owner={viewOwner} now={now} onOpen={openCard} />
       ) : (
         <AnalyticsView owner={viewOwner} />
       )}
@@ -1412,6 +1425,7 @@ export default function Board({
           commands={[
             { label: "board", run: () => setView("board") },
             { label: "today", run: () => setView("today") },
+            { label: "ai log", run: () => setView("ai") },
             { label: "tasks", run: () => setView("tasks") },
             { label: "stats", run: () => setView("stats") },
             { label: "export to excel", run: exportBoard },

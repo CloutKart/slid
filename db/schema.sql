@@ -646,3 +646,54 @@ CREATE TABLE IF NOT EXISTS observer_attempt (
 -- three silently. Every automatic move is journalled for that reason — so the
 -- board can always say who moved a card and why.
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS auto_move boolean NOT NULL DEFAULT false;
+
+-- ===========================================================================
+-- Phase 15 — the AI log. Additive, idempotent.
+-- ===========================================================================
+-- What the AI did, when, and whether it changed anything.
+--
+-- contact_ai holds only the LATEST state and tasks carry a bare source='ai'
+-- flag, so until now the board could change without anything recording who
+-- changed it. That is a poor bargain to offer someone before asking them to let
+-- it move their cards.
+--
+-- One row per EFFECT, not per model call: a single enrichment writes a digest,
+-- adds a task, fills two blank fields and maybe moves the card, and those are
+-- four things you would want to see separately.
+--
+-- contact_id is ON DELETE SET NULL, and the contact's name is written into
+-- `summary` at log time. A transparency log that erases itself when a card is
+-- deleted is not a transparency log.
+CREATE TABLE IF NOT EXISTS ai_event (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id   uuid NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+  contact_id uuid REFERENCES contact(id) ON DELETE SET NULL,
+  action     text NOT NULL,
+  outcome    text NOT NULL CHECK (outcome IN ('changed', 'produced', 'declined', 'failed', 'noop')),
+  -- 'auto' means slid did it unprompted; 'user' means someone pressed a button.
+  -- This distinction is the reason the panel exists.
+  source     text NOT NULL CHECK (source IN ('auto', 'user')),
+  summary    text NOT NULL,
+  detail     jsonb,
+  ms         int,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ai_event_owner_idx ON ai_event (owner_id, created_at DESC);
+
+ALTER TABLE ai_event ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ai_event FORCE  ROW LEVEL SECURITY;
+
+-- The log describes a private pipeline, so it inherits that pipeline's boundary
+-- exactly: the same four-branch read as journal_event, and own-only writes. An
+-- observer can therefore read what the AI did to a board they may read, and
+-- write nothing — which falls out of owning no rows, as everywhere else.
+DROP POLICY IF EXISTS ai_event_read ON ai_event;
+CREATE POLICY ai_event_read ON ai_event FOR SELECT
+  USING (owner_id = app_current_user_id()
+         OR app_current_role() = 'founder'
+         OR app_can_read_peer(owner_id)
+         OR app_can_observe(owner_id));
+
+DROP POLICY IF EXISTS ai_event_insert ON ai_event;
+CREATE POLICY ai_event_insert ON ai_event FOR INSERT
+  WITH CHECK (owner_id = app_current_user_id());

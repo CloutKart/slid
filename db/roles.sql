@@ -52,3 +52,8 @@ GRANT EXECUTE ON FUNCTION app_can_read_peer(uuid) TO outreach_app;
 GRANT SELECT, INSERT, UPDATE ON observer_attempt TO outreach_app;
 
 GRANT EXECUTE ON FUNCTION app_can_observe(uuid) TO outreach_app;
+
+-- ai_event: the AI transparency log. Read is widened by policy (own → founder →
+-- peer → observer); writes stay own-only. No DELETE — a log you can quietly
+-- prune is not one.
+GRANT SELECT, INSERT ON ai_event TO outreach_app;

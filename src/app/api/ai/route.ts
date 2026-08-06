@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireSession, requireWriter, AuthError, ReadOnlyError } from "@/lib/session";
+import { logAi, type AiAction } from "@/lib/ai-log";
 import {
   aiEnabled,
   analyzeReply,
@@ -65,6 +66,42 @@ const postSchema = z.object({
   tone: z.enum(["warm", "concise", "detailed"]).optional(),
 });
 
+/** What each action does to the board, for the log's outcome column. */
+const ACTION_OUTCOME: Record<AiAction, "changed" | "produced"> = {
+  analyze: "changed",
+  classify: "produced",
+  draft: "produced",
+  followup: "produced",
+  refine: "produced",
+  subject: "produced",
+  brief: "produced",
+  extract: "changed",
+  digest: "changed",
+  triage: "changed",
+  notes: "changed",
+  task: "changed",
+  fields: "changed",
+  move: "changed",
+};
+
+/** The sentence, in the past tense a log wants. */
+const ACTION_VERB: Record<AiAction, string> = {
+  analyze: "Analysed the reply",
+  classify: "Classified the reply",
+  draft: "Drafted a reply",
+  followup: "Drafted a follow-up",
+  refine: "Refined the draft",
+  subject: "Suggested a subject",
+  brief: "Wrote a meeting brief",
+  extract: "Extracted commitments",
+  digest: "Rewrote the summary",
+  triage: "Triaged the reply",
+  notes: "Structured the call notes",
+  task: "Added a task",
+  fields: "Filled blank fields",
+  move: "Moved the card",
+};
+
 export async function POST(req: Request): Promise<NextResponse> {
   try {
     const session = await requireSession();
@@ -80,7 +117,13 @@ export async function POST(req: Request): Promise<NextResponse> {
     const ctx = await buildLeadContext(session, input.contactId);
     if (!ctx) return NextResponse.json({ error: "not_found" }, { status: 404 });
 
-    switch (input.action) {
+    // Wrapped rather than logged in each of eleven branches: one place to add a
+    // row means a new action cannot be added without one. The outcome comes
+    // from the response the branch actually produced, so a 502 from an
+    // unparseable model reads as "failed" without the branch knowing about it.
+    const started = Date.now();
+    const res = await (async (): Promise<NextResponse> => {
+      switch (input.action) {
       case "analyze": {
         // Intent + stage suggestion + triage + commitments + digest in ONE
         // provider call — replaces clicking classify/extract/digest separately.
@@ -178,7 +221,21 @@ export async function POST(req: Request): Promise<NextResponse> {
         if (r.scheduling) await upsertContactAI(session, input.contactId, { proposedMeeting: r.scheduling });
         return NextResponse.json(r);
       }
-    }
+      }
+    })();
+
+    const ok = res.status < 400;
+    await logAi(session, {
+      action: input.action,
+      outcome: ok ? ACTION_OUTCOME[input.action] : "failed",
+      // Every branch here runs because someone pressed something. The panel
+      // leans on this to separate what you asked for from what slid decided.
+      source: "user",
+      contactId: input.contactId,
+      ms: Date.now() - started,
+      summary: `${ok ? ACTION_VERB[input.action] : `Couldn't ${ACTION_VERB[input.action].toLowerCase()}`} for ${ctx.name}`,
+    });
+    return res;
   } catch (err) {
     return fail(err);
   }

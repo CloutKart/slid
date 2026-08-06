@@ -329,7 +329,6 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
-  margin-left: auto;
   flex: none;
   /* An unread reply is the one thing on this board that wants your eye, which
      is why this is the only looping animation in the app. Slow enough to read
@@ -351,7 +350,14 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
 .stale {
   color: var(--accent);
   font-size: 11px;
+}
+/* Carries the margin-left:auto that used to sit on the unread dot, so the right
+   side of the row still pushes right with the time leading it. */
+.cardAge {
   margin-left: auto;
+  color: var(--fg-faint);
+  font-size: 11px;
+  white-space: nowrap;
 }
 .digest {
   display: flex;
@@ -2166,3 +2172,32 @@ form:last-child > .menuItem, .menuItem:last-child { border-bottom: none; }
   line-height: 1.4;
   margin-bottom: 4px;
 }
+
+/* ---- AI log ---- */
+.aiLogRow {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 13px;
+}
+.aiLogTime {
+  color: var(--fg-faint);
+  font-size: 11px;
+  width: 44px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.aiLogSummary { flex: 1; min-width: 0; }
+.aiLogChip {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  flex: none;
+}
+.aiLogSource {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  flex: none;
+}
+.aiLogGone { color: var(--fg-faint); font-size: 11px; flex: none; }
