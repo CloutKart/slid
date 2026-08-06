@@ -808,9 +808,9 @@ export default function Board({
           <button
             className={view === "ai" ? styles.viewActive : styles.viewBtn}
             onClick={() => setView("ai")}
-            title="What the AI did"
+            title="What braincell did"
           >
-            ai
+            braincell
           </button>
         </div>
 
@@ -1425,7 +1425,7 @@ export default function Board({
           commands={[
             { label: "board", run: () => setView("board") },
             { label: "today", run: () => setView("today") },
-            { label: "ai log", run: () => setView("ai") },
+            { label: "braincell", run: () => setView("ai") },
             { label: "tasks", run: () => setView("tasks") },
             { label: "stats", run: () => setView("stats") },
             { label: "export to excel", run: exportBoard },

@@ -5,9 +5,13 @@ import type { AiLogRow } from "@/lib/ai-log";
 import styles from "./board.module.css";
 
 /**
- * What the AI did, in order.
+ * What braincell did, in order.
  *
- * The panel exists because slid's AI now writes to the board unprompted —
+ * "braincell" is what the AI is called in the UI; the code, the tables and the
+ * routes stay `ai_*`, the same split ORG_LABELS makes between a domain and what
+ * a company calls itself.
+ *
+ * The panel exists because braincell now writes to the board unprompted —
  * rewriting summaries, adding tasks, filling fields, moving cards — and none of
  * that was legible anywhere. Two things make this a log rather than a feed:
  *
@@ -89,13 +93,13 @@ export default function AiLogView({
     return (
       <div className={styles.today}>
         <div className={styles.todayHead}>
-          <span className={styles.todayDate}>ai</span>
+          <span className={styles.todayDate}>braincell</span>
         </div>
         {/* Says what will appear, not "no data" — an empty log is only reassuring
             if you know what it would have contained. */}
         <div className={styles.todayEmpty}>
-          nothing yet. Every time the AI reads a reply, writes a summary, adds a task or
-          moves a card, it will be listed here — including the times it declined to act.
+          nothing yet. Every time braincell reads a reply, writes a summary, adds a task
+          or moves a card, it will be listed here — including the times it declined to act.
         </div>
       </div>
     );
@@ -114,7 +118,7 @@ export default function AiLogView({
   return (
     <div className={styles.today}>
       <div className={styles.todayHead}>
-        <span className={styles.todayDate}>ai</span>
+        <span className={styles.todayDate}>braincell</span>
         <div className={styles.summaryChips}>
           <span className={styles.summaryChip}>
             {rows.filter((r) => r.source === "auto").length} on its own
