@@ -493,6 +493,92 @@ export async function stopWatch(accessToken: string): Promise<void> {
   await gapi(accessToken, "/stop", { method: "POST", body: "{}" });
 }
 
+// ---- Labels ----------------------------------------------------------------
+//
+// A message carries label IDS. Gmail's own labels are ids you can read —
+// "INBOX", "SPAM", "SENT" — but a label a person made is an opaque "Label_9",
+// and the only way to learn it means "Apollo Mailwarming" is to ask for the
+// mailbox's label list. Covered by gmail.readonly, so nothing needs re-granting.
+
+export type GmailLabel = { id: string; name: string };
+
+/** The mailbox's labels, id → name. Includes Gmail's own, which map to
+ *  themselves. */
+export async function listLabels(accessToken: string): Promise<Map<string, string>> {
+  const json = await gapi<{ labels?: GmailLabel[] }>(accessToken, "/labels");
+  return new Map((json.labels ?? []).map((l) => [l.id, l.name]));
+}
+
+/**
+ * listLabels, cached per mailbox.
+ *
+ * Labels are near-static and the webhook fires per message, so asking every
+ * time would add a round-trip to each one for an answer that changes maybe
+ * twice a year. The TTL exists so a label created today starts working today
+ * without a deploy.
+ *
+ * Module-level, therefore per server instance, which is the right scope: it is
+ * a cache, so a cold instance is slower, never wrong.
+ */
+const LABEL_TTL_MS = 10 * 60_000;
+const labelCache = new Map<string, { at: number; labels: Map<string, string> }>();
+
+export async function labelNamesFor(
+  accessToken: string,
+  mailbox: string,
+  labelIds: string[],
+): Promise<string[]> {
+  const key = mailbox.toLowerCase();
+  const hit = labelCache.get(key);
+  let labels = hit && Date.now() - hit.at < LABEL_TTL_MS ? hit.labels : null;
+  if (!labels) {
+    labels = await listLabels(accessToken);
+    labelCache.set(key, { at: Date.now(), labels });
+  }
+  // An id with no entry is dropped rather than passed through: a raw "Label_9"
+  // is not a name, and letting it reach a name comparison would let a config
+  // typo match an id by accident.
+  return labelIds.map((id) => labels!.get(id)).filter((n): n is string => !!n);
+}
+
+/** Test seam: drop the cache so a test can change what listLabels returns. */
+export function clearLabelCache(): void {
+  labelCache.clear();
+}
+
+/**
+ * Does this mailbox hold any message to or from `address` under one of these
+ * labels?
+ *
+ * Asked per ADDRESS rather than by listing the label, because a warmup label
+ * holds hundreds of thousands of messages and the board holds hundreds of
+ * cards. Enumerating the label to find the cards is the same answer for four
+ * orders of magnitude more requests.
+ *
+ * maxResults=1: this is an existence check, and the ids are of no interest.
+ */
+export async function hasMessageWithAddress(
+  accessToken: string,
+  labelIds: string[],
+  address: string,
+): Promise<boolean> {
+  // Quoted so an address is matched whole; Gmail's search is otherwise happy to
+  // tokenise it and match a different mailbox at the same domain. `{…}` is
+  // Gmail's OR.
+  const q = encodeURIComponent(`{to:"${address}" from:"${address}"}`);
+  // One request per label, not one request listing them all: repeating
+  // `labelIds` on messages.list is an AND, so asking for both labels at once
+  // would only match a message filed under BOTH and quietly answer "no".
+  for (const labelId of labelIds) {
+    const json = await gapi<{ messages?: { id: string }[] }>(
+      accessToken,
+      `/messages?q=${q}&maxResults=1&labelIds=${encodeURIComponent(labelId)}`,
+    );
+    if ((json.messages ?? []).length > 0) return true;
+  }
+  return false;
+}
+
 export type HistoryRef = { id: string; threadId: string };
 
 /** All messageAdded ids since startHistoryId (paginated, deduped). */

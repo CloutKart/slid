@@ -56,6 +56,12 @@ export default async function BoardPage({
       }}
       observing={session.role === "observer" ? (orgLabel(null, session.org) ?? session.org ?? "team") : null}
       autoMove={autoMove}
+      // Reading the clock is exactly the point: this is the moment the HTML was
+      // built, and the board hydrates its relative times from it so the client's
+      // first paint matches what the server sent. The purity rule guards against
+      // an unstable value across re-renders, which a server component does not
+      // have — it renders once, per request.
+      // eslint-disable-next-line react-hooks/purity
       serverNow={Date.now()}
       team={team}
       onSignOut={doSignOut}

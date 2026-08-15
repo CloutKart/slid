@@ -5,6 +5,7 @@ import {
   isBounceMessage,
   isInboundReply,
   isOutboundSend,
+  labelNamesFor,
   parseDeliveryStatus,
   listAddedMessages,
   outboundVerdict,
@@ -27,7 +28,7 @@ import {
 import { enrichContact } from "@/lib/ai-enrich";
 import { sendPushToOwner } from "@/lib/push";
 import { authenticatePubSubPush } from "@/lib/pubsub-auth";
-import { tagConfigFromEnv, tagsForCapturedSend } from "@/lib/outbound-tags";
+import { isWarmupLabelled, tagConfigFromEnv, tagsForCapturedSend } from "@/lib/outbound-tags";
 import { inboundConfigFromEnv, inboundVerdict } from "@/lib/inbound-lead";
 import type { Identity } from "@/lib/db";
 import type { AppSession } from "@/lib/session";
@@ -90,6 +91,28 @@ async function processNotification(note: GmailNotification): Promise<void> {
         transientFailure = true;
       }
       continue;
+    }
+
+    // Mail-warming pools, dropped before anything else looks at the message.
+    //
+    // Apollo and Instantly warm a domain by trading mail between their own
+    // accounts and filing it under a label — "Apollo Mailwarming", "375.15K".
+    // It is robots talking to robots at a volume nobody reads, and every part
+    // of it is misleading here: the sends would become cards and count as
+    // pipeline, the replies would move those cards to Replied, and the whole
+    // lot would skew the stats it is supposed to protect.
+    //
+    // Deliberately ahead of the outbound, bounce, spam and reply branches,
+    // because warmup produces mail on all four paths and one gate is easier to
+    // trust than four. Best-effort: if the label list can't be read we process
+    // the message as before rather than dropping mail on a lookup failure.
+    if (tagConfig.warmupLabels.length > 0) {
+      try {
+        const names = await labelNamesFor(accessToken, account.email, msg.labelIds);
+        if (isWarmupLabelled(names, tagConfig)) continue;
+      } catch (err) {
+        console.error("[gmail/webhook] could not read labels; not skipping:", err);
+      }
     }
 
     // Mail the user sent themselves, from Gmail rather than from slid. Journal

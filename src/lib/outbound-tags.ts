@@ -71,7 +71,34 @@ export type TagConfig = {
   warmupSubjects: string[];
   /** Domains belonging to us — mail to these is internal, not outreach. */
   teamDomains: string[];
+  /** Gmail label NAMES that mark warmup traffic — "Apollo Mailwarming",
+   *  "375.15K". Matched exactly (case- and space-insensitive), never as a
+   *  substring: a label called "Warm" must not swallow "Warm leads". */
+  warmupLabels: string[];
 };
+
+/** Label names compare on case and surrounding space only. Gmail preserves the
+ *  capitalisation you typed, and a nested label arrives as "Parent/Child". */
+const normaliseLabel = (s: string) => s.trim().toLowerCase();
+
+/**
+ * Is this message part of a mail-warming pool?
+ *
+ * The LABEL is the signal, not the subject, and that is the whole point of this
+ * function. Warmup subjects are randomised and rotate on purpose — a fixed
+ * subject list cannot catch them — whereas the label is the warmup tool's own
+ * marker and does not move. It is also the only signal that covers both
+ * directions: warmup is a conversation between two robots, so the sends and the
+ * replies both need catching, and a subject rule only ever saw the sends.
+ *
+ * Takes label NAMES rather than ids because a message carries opaque ids
+ * ("Label_9") that mean nothing without the mailbox's own label list.
+ */
+export function isWarmupLabelled(labelNames: string[], config: TagConfig): boolean {
+  if (config.warmupLabels.length === 0) return false;
+  const want = new Set(config.warmupLabels.map(normaliseLabel));
+  return labelNames.some((n) => want.has(normaliseLabel(n)));
+}
 
 /** Comma-separated env list → lowercased, trimmed, de-duped. Shared shape with
  *  the domain lists in lib/auth.ts. */
@@ -91,6 +118,7 @@ export function tagConfigFromEnv(): TagConfig {
     testSubjects: envList(process.env.TEST_SUBJECTS),
     warmupSubjects: envList(process.env.WARMUP_SUBJECTS),
     teamDomains: envList(process.env.TEAM_DOMAIN),
+    warmupLabels: envList(process.env.WARMUP_LABELS),
   };
 }
 

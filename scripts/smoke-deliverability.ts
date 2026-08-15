@@ -21,8 +21,8 @@ import {
 } from "@/lib/deliverability";
 import { checkSpamRisk } from "@/lib/guardrail";
 import { companyFromEmail } from "@/lib/contact-enrich";
-import { isBounceMessage, outboundVerdict, parseDeliveryStatus, parseRecipients, placementOf, type ParsedMessage } from "@/lib/gmail";
-import { isMachineryAddress, tagsForCapturedSend } from "@/lib/outbound-tags";
+import { clearLabelCache, hasMessageWithAddress, isBounceMessage, labelNamesFor, outboundVerdict, parseDeliveryStatus, parseRecipients, placementOf, type ParsedMessage } from "@/lib/gmail";
+import { isMachineryAddress, isWarmupLabelled, tagsForCapturedSend } from "@/lib/outbound-tags";
 import { applyBounce, applyOutboundSend, applyPlacement, bounceStats, noteInboundSpam, sentLast24h } from "@/lib/email-account";
 import { addContact, getBoard, setPlacement } from "@/lib/queries";
 import { bucketToday, isDueForFollowup } from "@/lib/followup";
@@ -236,6 +236,7 @@ async function main() {
     testSubjects: ["on-call reliability at hike", "testing lead generation"],
     warmupSubjects: ["warmup"],
     teamDomains: ["clout-kart.com", "tryonepatch.com"],
+    warmupLabels: ["Apollo Mailwarming", "375.15K"],
   };
   const tagsOf = (subject: string | null, email: string) =>
     tagsForCapturedSend({ subject, recipientEmail: email }, cfg);
@@ -264,8 +265,101 @@ async function main() {
   );
   check("a prospect is not tagged internal", !tagsOf("hello", "james.c@clearnexttechnologies.com").includes("internal"));
   check("no config → only the provenance tag", tagsForCapturedSend({ subject: "x", recipientEmail: "a@b.co" }, {
-    testSubjects: [], warmupSubjects: [], teamDomains: [],
+    testSubjects: [], warmupSubjects: [], teamDomains: [], warmupLabels: [],
   }).join() === "auto");
+
+  console.log("mail-warming pools, recognised by their gmail label:");
+  {
+    // The label is the signal because the SUBJECT cannot be: warmup tools
+    // randomise and rotate subjects on purpose, which is the whole reason
+    // WARMUP_SUBJECTS was never going to catch this traffic.
+    check("Apollo's label is warmup", isWarmupLabelled(["INBOX", "Apollo Mailwarming"], cfg));
+    check("Instantly's label is warmup", isWarmupLabelled(["375.15K"], cfg));
+    check("case and stray space don't matter", isWarmupLabelled(["  apollo mailwarming "], cfg));
+    check("ordinary mail is untouched", !isWarmupLabelled(["INBOX", "CATEGORY_UPDATES"], cfg));
+    // Exact match, not substring: the point of a nested or similarly-named
+    // label is that it is a DIFFERENT label.
+    check("a label that merely contains the name is not a match",
+      !isWarmupLabelled(["Apollo Mailwarming Leads"], cfg));
+    check("with nothing configured, nothing is warmup",
+      !isWarmupLabelled(["Apollo Mailwarming"], { ...cfg, warmupLabels: [] }));
+  }
+
+  console.log("resolving a message's label ids to names:");
+  {
+    // A message carries opaque ids; only the mailbox's label list says what
+    // they mean. Stubbed, because the point under test is the mapping and the
+    // cache, not Google.
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response(
+        JSON.stringify({ labels: [
+          { id: "INBOX", name: "INBOX" },
+          { id: "Label_9", name: "Apollo Mailwarming" },
+          { id: "Label_12", name: "375.15K" },
+        ] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    try {
+      clearLabelCache();
+      const names = await labelNamesFor("tok", "alice@cloutkart.com", ["INBOX", "Label_9"]);
+      check("an opaque id becomes its name", names.includes("Apollo Mailwarming"));
+      check("and gmail's own labels survive", names.includes("INBOX"));
+      check("the warmup rule then matches it", isWarmupLabelled(names, cfg));
+
+      // An id with no entry is dropped rather than passed through, so a typo in
+      // WARMUP_LABELS can never match a raw "Label_44" by accident.
+      const unknown = await labelNamesFor("tok", "alice@cloutkart.com", ["Label_44"]);
+      check("an unknown id resolves to nothing", unknown.length === 0);
+
+      const before = calls;
+      await labelNamesFor("tok", "alice@cloutkart.com", ["Label_12"]);
+      check("the label list is fetched once per mailbox, not once per message", calls === before);
+      await labelNamesFor("tok", "bob@cloutkart.com", ["Label_12"]);
+      check("…and separately for a different mailbox", calls === before + 1);
+    } finally {
+      globalThis.fetch = realFetch;
+      clearLabelCache();
+    }
+  }
+
+  console.log("finding the warmup cards already on the board:");
+  {
+    // Backs scripts/purge-warmup.ts. Asked per ADDRESS, because the label holds
+    // hundreds of thousands of messages and the board holds hundreds of cards.
+    const realFetch = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const u = String(input);
+      urls.push(u);
+      // Only the second label knows this address — the case that proves the
+      // labels are asked about separately.
+      const hit = u.includes("Label_12");
+      return new Response(JSON.stringify(hit ? { messages: [{ id: "m1" }] } : {}), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const found = await hasMessageWithAddress("tok", ["Label_9", "Label_12"], "warm@pool.test");
+      check("an address under one of the labels is found", found === true);
+      // Repeating labelIds on messages.list is an AND, so one request naming
+      // both labels would only match mail filed under BOTH — and would answer
+      // "not warmup" for every real warmup message.
+      check("each label is a request of its own, never ANDed", urls.length === 2);
+      check("…and the address is quoted so it matches whole",
+        urls.every((u) => u.includes(encodeURIComponent('"warm@pool.test"'))));
+
+      urls.length = 0;
+      const none = await hasMessageWithAddress("tok", ["Label_9"], "real@prospect.test");
+      check("an address that appears under no warmup label is left alone", none === false);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
 
   console.log("tests are excluded from pipeline, not from deliverability:");
   const seedCard = (tags: string[]): Contact => ({
