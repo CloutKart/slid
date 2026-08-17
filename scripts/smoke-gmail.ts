@@ -72,6 +72,7 @@ function makeMsg(over: Partial<ParsedMessage>): ParsedMessage {
     calendarNotice: null,
     deliveryStatus: null,
     labelIds: ["INBOX"],
+    internalDate: null,
     ...over,
   };
 }

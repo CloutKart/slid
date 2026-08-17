@@ -25,6 +25,7 @@
 import { Client } from "pg";
 import { envList } from "../src/lib/outbound-tags";
 import { hasMessageWithAddress, listLabels, refreshAccessToken } from "../src/lib/gmail";
+import { decryptToken } from "../src/lib/crypto";
 
 try {
   (process as { loadEnvFile?: (p: string) => void }).loadEnvFile?.(".env.local");
@@ -44,7 +45,7 @@ const onlyOwner = process.argv.find((a) => a.startsWith("--owner="))?.slice("--o
 const wanted = envList(process.env.WARMUP_LABELS);
 if (wanted.length === 0) throw new Error("WARMUP_LABELS is not set — nothing to match on");
 
-type Account = { owner_id: string; email: string; refresh_token: string };
+type Account = { owner_id: string; email: string; refresh_token: Buffer };
 type Card = { id: string; name: string; email: string; tags: string[] };
 
 async function main() {
@@ -70,7 +71,8 @@ async function main() {
   let hits = 0;
   for (const account of accounts) {
     console.log(`\n${account.email}`);
-    const accessToken = await refreshAccessToken(account.refresh_token);
+    // Encrypted at rest — the ciphertext would come back as invalid_grant.
+    const accessToken = await refreshAccessToken(decryptToken(account.refresh_token));
 
     // Names → ids, because messages.list filters on ids and a person's label is
     // an opaque one.

@@ -56,6 +56,7 @@ function msg(over: Partial<ParsedMessage> = {}): ParsedMessage {
     calendarNotice: null,
     deliveryStatus: null,
     labelIds: ["INBOX", "UNREAD"],
+    internalDate: null,
     bulk: { listUnsubscribe: false, listId: false, precedenceBulk: false, autoSubmitted: false },
     ...over,
   };

@@ -5,7 +5,7 @@ import {
   isBounceMessage,
   isInboundReply,
   isOutboundSend,
-  labelNamesFor,
+  isWarmupLabelledMessage,
   parseDeliveryStatus,
   listAddedMessages,
   outboundVerdict,
@@ -28,7 +28,7 @@ import {
 import { enrichContact } from "@/lib/ai-enrich";
 import { sendPushToOwner } from "@/lib/push";
 import { authenticatePubSubPush } from "@/lib/pubsub-auth";
-import { isWarmupLabelled, tagConfigFromEnv, tagsForCapturedSend } from "@/lib/outbound-tags";
+import { tagConfigFromEnv, tagsForCapturedSend } from "@/lib/outbound-tags";
 import { inboundConfigFromEnv, inboundVerdict } from "@/lib/inbound-lead";
 import type { Identity } from "@/lib/db";
 import type { AppSession } from "@/lib/session";
@@ -104,16 +104,9 @@ async function processNotification(note: GmailNotification): Promise<void> {
     //
     // Deliberately ahead of the outbound, bounce, spam and reply branches,
     // because warmup produces mail on all four paths and one gate is easier to
-    // trust than four. Best-effort: if the label list can't be read we process
-    // the message as before rather than dropping mail on a lookup failure.
-    if (tagConfig.warmupLabels.length > 0) {
-      try {
-        const names = await labelNamesFor(accessToken, account.email, msg.labelIds);
-        if (isWarmupLabelled(names, tagConfig)) continue;
-      } catch (err) {
-        console.error("[gmail/webhook] could not read labels; not skipping:", err);
-      }
-    }
+    // trust than four. Best-effort inside: a label list that can't be read
+    // processes the message as before rather than dropping mail.
+    if (await isWarmupLabelledMessage(accessToken, account.email, msg.labelIds, tagConfig)) continue;
 
     // Mail the user sent themselves, from Gmail rather than from slid. Journal
     // it onto the matching card — and when it's a fresh thread to someone new,

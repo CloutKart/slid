@@ -54,7 +54,7 @@ function msg(over: Partial<ParsedMessage>): ParsedMessage {
     id: "m1", threadId: "t1", from: "Lucas <lucas@x.co>", fromEmail: "lucas@x.co",
     toRecipients: [], ccRecipients: [], inReplyTo: null, subject: "Re: intro", snippet: "", body: "",
     bulk: { listUnsubscribe: false, listId: false, precedenceBulk: false, autoSubmitted: false },
-    calendarNotice: null, deliveryStatus: null, labelIds: ["INBOX"], ...over,
+    calendarNotice: null, deliveryStatus: null, labelIds: ["INBOX"], internalDate: null, ...over,
   };
 }
 

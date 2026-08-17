@@ -5,7 +5,7 @@
 // exported for tests.
 
 import { randomBytes } from "node:crypto";
-import { isMachineryAddress } from "@/lib/outbound-tags";
+import { isMachineryAddress, isWarmupLabelled, type TagConfig } from "@/lib/outbound-tags";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -59,6 +59,11 @@ export type ParsedMessage = {
    *  Parsed by parseDeliveryStatus into the failed address + status code. */
   deliveryStatus: string | null;
   labelIds: string[];
+  /** When Gmail received it, epoch ms. The Date: header is the sender's clock
+   *  and can be anything; this one is the server's. Used when replaying an old
+   *  message, so the card is dated when the mail was sent rather than when the
+   *  replay happened. */
+  internalDate: number | null;
   /** Bulk-mail headers, lowercased and present only when the message carried
    *  them. These are what separate "a person wrote to you" from "a system sent
    *  you something": RFC 2919/2369 list headers and RFC 3834 auto-submitted are
@@ -547,6 +552,51 @@ export function clearLabelCache(): void {
 }
 
 /**
+ * The warmup gate, as one call: resolve the message's label ids and ask whether
+ * any of them is a warmup pool.
+ *
+ * One definition, because both callers — the webhook and recapture-sent — must
+ * refuse exactly the same mail. A re-import that let warmup back in behind the
+ * real outreach would undo the gate a message at a time.
+ *
+ * Best-effort by design: a label list that cannot be read answers `false`, so a
+ * lookup failure processes the message as before rather than dropping mail.
+ */
+export async function isWarmupLabelledMessage(
+  accessToken: string,
+  mailbox: string,
+  labelIds: string[],
+  config: TagConfig,
+): Promise<boolean> {
+  if (config.warmupLabels.length === 0) return false;
+  try {
+    return isWarmupLabelled(await labelNamesFor(accessToken, mailbox, labelIds), config);
+  } catch (err) {
+    console.error("[gmail] could not read labels; not treating as warmup:", err);
+    return false;
+  }
+}
+
+/**
+ * Message ids matching a Gmail search query, newest first.
+ *
+ * Only used by scripts — the app itself is push-driven and never polls. It
+ * exists so a send that slid missed, or lost, can be replayed through the same
+ * capture path rather than typed back in by hand.
+ */
+export async function searchMessages(
+  accessToken: string,
+  query: string,
+  max = 25,
+): Promise<string[]> {
+  const json = await gapi<{ messages?: { id: string }[] }>(
+    accessToken,
+    `/messages?q=${encodeURIComponent(query)}&maxResults=${Math.min(max, 100)}`,
+  );
+  return (json.messages ?? []).map((m) => m.id);
+}
+
+/**
  * Does this mailbox hold any message to or from `address` under one of these
  * labels?
  *
@@ -826,6 +876,7 @@ export async function getMessage(accessToken: string, id: string): Promise<Parse
     threadId: string;
     snippet?: string;
     labelIds?: string[];
+    internalDate?: string;
     payload?: { headers?: { name: string; value: string }[] } & MessagePart;
   };
   const json = await gapi<MsgResp>(accessToken, `/messages/${id}?format=full`);
@@ -852,6 +903,8 @@ export async function getMessage(accessToken: string, id: string): Promise<Parse
     calendarNotice: parseCalendarNotice({ from, subject, hasCalendarPart }),
     deliveryStatus: json.payload ? findMimePart(json.payload, "message/delivery-status") : null,
     labelIds: json.labelIds ?? [],
+    // Gmail sends it as a string of epoch milliseconds.
+    internalDate: json.internalDate ? Number(json.internalDate) : null,
     bulk: {
       listUnsubscribe: header("list-unsubscribe") !== null,
       listId: header("list-id") !== null,
