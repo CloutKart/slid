@@ -5,7 +5,7 @@
 // exported for tests.
 
 import { randomBytes } from "node:crypto";
-import { isMachineryAddress, isWarmupLabelled, type TagConfig } from "@/lib/outbound-tags";
+import { isMachineryAddress, isWarmupLabelled, isWarmupSubject, type TagConfig } from "@/lib/outbound-tags";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -555,8 +555,9 @@ export function clearLabelCache(): void {
  * The warmup gate, as one call: resolve the message's label ids and ask whether
  * any of them is a warmup pool.
  *
- * One definition, because both callers — the webhook and recapture-sent — must
- * refuse exactly the same mail. A re-import that let warmup back in behind the
+ * Two signals, because two warmup networks in the same mailbox announced
+ * themselves two different ways. One definition, because both callers — the
+ * webhook and recapture-sent — must refuse exactly the same mail. A re-import that let warmup back in behind the
  * real outreach would undo the gate a message at a time.
  *
  * Best-effort by design: a label list that cannot be read answers `false`, so a
@@ -565,12 +566,15 @@ export function clearLabelCache(): void {
 export async function isWarmupLabelledMessage(
   accessToken: string,
   mailbox: string,
-  labelIds: string[],
+  msg: Pick<ParsedMessage, "labelIds" | "subject">,
   config: TagConfig,
 ): Promise<boolean> {
+  // Subject first: it costs nothing, and it is the only signal for a pool that
+  // does not label its mail at all.
+  if (isWarmupSubject(msg.subject, config)) return true;
   if (config.warmupLabels.length === 0) return false;
   try {
-    return isWarmupLabelled(await labelNamesFor(accessToken, mailbox, labelIds), config);
+    return isWarmupLabelled(await labelNamesFor(accessToken, mailbox, msg.labelIds), config);
   } catch (err) {
     console.error("[gmail] could not read labels; not treating as warmup:", err);
     return false;

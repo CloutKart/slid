@@ -114,7 +114,7 @@ async function processNotification(note: GmailNotification): Promise<void> {
     // because warmup produces mail on all four paths and one gate is easier to
     // trust than four. Best-effort inside: a label list that can't be read
     // processes the message as before rather than dropping mail.
-    if (await isWarmupLabelledMessage(accessToken, account.email, msg.labelIds, tagConfig)) continue;
+    if (await isWarmupLabelledMessage(accessToken, account.email, msg, tagConfig)) continue;
 
     // Mail the user sent themselves, from Gmail rather than from slid. Journal
     // it onto the matching card — and when it's a fresh thread to someone new,

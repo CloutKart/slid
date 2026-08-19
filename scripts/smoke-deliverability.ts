@@ -22,7 +22,7 @@ import {
 import { checkSpamRisk } from "@/lib/guardrail";
 import { companyFromEmail } from "@/lib/contact-enrich";
 import { clearLabelCache, hasMessageWithAddress, isBounceMessage, labelNamesFor, outboundVerdict, parseDeliveryStatus, parseRecipients, placementOf, type ParsedMessage } from "@/lib/gmail";
-import { isMachineryAddress, isWarmupLabelled, tagsForCapturedSend } from "@/lib/outbound-tags";
+import { isMachineryAddress, isWarmupLabelled, isWarmupSubject, tagsForCapturedSend } from "@/lib/outbound-tags";
 import { applyBounce, applyOutboundSend, applyPlacement, bounceStats, noteInboundSpam, sentLast24h } from "@/lib/email-account";
 import { addContact, getBoard, setPlacement } from "@/lib/queries";
 import { bucketToday, isDueForFollowup } from "@/lib/followup";
@@ -283,6 +283,24 @@ async function main() {
       !isWarmupLabelled(["Apollo Mailwarming Leads"], cfg));
     check("with nothing configured, nothing is warmup",
       !isWarmupLabelled(["Apollo Mailwarming"], { ...cfg, warmupLabels: [] }));
+  }
+
+  console.log("the warmup pool gmail does NOT label:"); 
+  {
+    // Apollo labels its traffic; a second network in the same mailbox carried
+    // nothing but SENT and marked itself only in the subject. Without this the
+    // label rule is perfectly configured and still lets it all through.
+    const sub = { ...cfg, warmupSubjects: ["- wbx"] };
+    check("a subject marker is warmup", isWarmupSubject("Planned for Saturday - wbx yfl", sub));
+    check("case does not matter", isWarmupSubject("PLANNED - WBX YFL", sub));
+    check("real outreach is untouched", !isWarmupSubject("A stalled queue does not raise an error", sub));
+    check("no subject at all is not warmup", !isWarmupSubject(null, sub));
+    check("with nothing configured, nothing matches",
+      !isWarmupSubject("Planned for Saturday - wbx yfl", { ...cfg, warmupSubjects: [] }));
+    // The two rules are independent: a labelled pool needs no subject marker,
+    // and an unlabelled one needs no label.
+    check("labels still work without any subject marker",
+      isWarmupLabelled(["Apollo Mailwarming"], { ...cfg, warmupSubjects: [] }));
   }
 
   console.log("resolving a message's label ids to names:");

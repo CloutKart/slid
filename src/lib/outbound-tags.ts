@@ -67,7 +67,9 @@ export function isMachineryAddress(email: string): boolean {
 export type TagConfig = {
   /** Subject substrings marking a deliverability test (case-insensitive). */
   testSubjects: string[];
-  /** Subject substrings marking warmup traffic. */
+  /** Subject substrings marking warmup traffic, for pools that do not label
+   *  their mail. Like warmupLabels these SKIP the message entirely — see
+   *  isWarmupSubject. */
   warmupSubjects: string[];
   /** Domains belonging to us — mail to these is internal, not outreach. */
   teamDomains: string[];
@@ -98,6 +100,26 @@ export function isWarmupLabelled(labelNames: string[], config: TagConfig): boole
   if (config.warmupLabels.length === 0) return false;
   const want = new Set(config.warmupLabels.map(normaliseLabel));
   return labelNames.some((n) => want.has(normaliseLabel(n)));
+}
+
+/**
+ * The other kind of warmup pool: the one Gmail does not label.
+ *
+ * Apollo files its traffic under a label, so isWarmupLabelled catches it. A
+ * second network in the same mailbox carried NOTHING but `SENT` — no user
+ * label, nothing to match on — and marked itself only with a token in the
+ * subject ("Planned for Saturday - wbx yfl"). A label rule cannot see that, so
+ * those land as cards however well WARMUP_LABELS is configured.
+ *
+ * Substring rather than exact, because the token sits inside a sentence that
+ * changes every time; that is the opposite of the label rule, and deliberately
+ * so — the two match different shapes of evidence. Keep the marker distinctive
+ * enough that no real subject contains it.
+ */
+export function isWarmupSubject(subject: string | null, config: TagConfig): boolean {
+  if (config.warmupSubjects.length === 0 || !subject) return false;
+  const lower = subject.toLowerCase();
+  return config.warmupSubjects.some((m) => lower.includes(m));
 }
 
 /** Comma-separated env list → lowercased, trimmed, de-duped. Shared shape with

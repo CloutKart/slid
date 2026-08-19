@@ -75,7 +75,7 @@ async function main() {
 
     // The same gate the webhook applies first. Re-importing a window of sent
     // mail must not drag the warmup back in behind the real outreach.
-    if (await isWarmupLabelledMessage(accessToken, account.email, msg.labelIds, tagConfig)) {
+    if (await isWarmupLabelledMessage(accessToken, account.email, msg, tagConfig)) {
       console.log(`  – warmup           ${msg.subject ?? "(no subject)"}`);
       skipped++;
       continue;
