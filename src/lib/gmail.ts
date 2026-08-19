@@ -631,30 +631,79 @@ export async function hasMessageWithAddress(
 
 export type HistoryRef = { id: string; threadId: string };
 
+/**
+ * How many messages one push may process.
+ *
+ * The cursor only moves after the batch is handled, so an unbounded batch is a
+ * trap: a backlog big enough to outlast the function timeout never finishes,
+ * the cursor never advances, and the next push replays the same window plus
+ * whatever has arrived since. The backlog then only grows, and the mailbox
+ * stops ingesting permanently — which is exactly what a mail-warming pool does
+ * to a mailbox, because it generates thousands of messages nobody reads.
+ *
+ * With a cap and a cursor that moves to the last record actually handled,
+ * progress is monotonic: each push drains a slice, and a backlog empties over
+ * successive pushes instead of wedging.
+ */
+export const MAX_MESSAGES_PER_BATCH = 40;
+
+export type AddedBatch = {
+  refs: HistoryRef[];
+  /** Where to move the cursor once these are handled — the last history record
+   *  actually covered, NOT the notification's id, which would skip whatever the
+   *  cap left behind. */
+  cursor: string;
+  /** True when the cap was hit and more is waiting. */
+  more: boolean;
+};
+
 /** All messageAdded ids since startHistoryId (paginated, deduped). */
 export async function listAddedMessages(
   accessToken: string,
   startHistoryId: string,
-): Promise<HistoryRef[]> {
+  maxMessages = MAX_MESSAGES_PER_BATCH,
+): Promise<AddedBatch> {
   type HistoryResp = {
-    history?: { messagesAdded?: { message?: { id: string; threadId: string } }[] }[];
+    history?: { id: string; messagesAdded?: { message?: { id: string; threadId: string } }[] }[];
     nextPageToken?: string;
+    historyId?: string;
   };
   const out: HistoryRef[] = [];
+  const seen = new Set<string>();
   let pageToken: string | undefined;
-  do {
+  let latest = startHistoryId;
+  let more = false;
+
+  outer: do {
     const q = new URLSearchParams({ startHistoryId, historyTypes: "messageAdded" });
     if (pageToken) q.set("pageToken", pageToken);
     const json = await gapi<HistoryResp>(accessToken, `/history?${q.toString()}`);
+
     for (const h of json.history ?? []) {
+      // A whole record at a time. Stopping part-way through one and reporting
+      // its id as the cursor would mark the rest of that record as done, and
+      // those messages would never be seen again.
       for (const m of h.messagesAdded ?? []) {
-        if (m.message?.id) out.push({ id: m.message.id, threadId: m.message.threadId });
+        if (m.message?.id && !seen.has(m.message.id)) {
+          seen.add(m.message.id);
+          out.push({ id: m.message.id, threadId: m.message.threadId });
+        }
+      }
+      if (h.id) latest = h.id;
+      if (out.length >= maxMessages) {
+        more = true;
+        break outer;
       }
     }
+
+    // Exhausted the history: the mailbox's own current id is the safe cursor,
+    // and it is ahead of the last record, which matters when the tail of the
+    // window held only message types we do not ask for.
+    if (!json.nextPageToken && json.historyId) latest = json.historyId;
     pageToken = json.nextPageToken;
   } while (pageToken);
-  const seen = new Set<string>();
-  return out.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+
+  return { refs: out, cursor: latest, more };
 }
 
 // ---- Outbound: MIME building (pure) ---------------------------------------

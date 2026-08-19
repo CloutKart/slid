@@ -49,9 +49,9 @@ async function processNotification(note: GmailNotification): Promise<void> {
   const accessToken = await refreshAccessToken(account.refreshToken);
   const startHistoryId = account.historyId ?? note.historyId;
 
-  let added;
+  let batch;
   try {
-    added = await listAddedMessages(accessToken, startHistoryId);
+    batch = await listAddedMessages(accessToken, startHistoryId);
   } catch (err) {
     // A 404 means our stored historyId is too old; reset to the current one so
     // the next push syncs cleanly.
@@ -69,7 +69,15 @@ async function processNotification(note: GmailNotification): Promise<void> {
   // Only then do we hold the cursor back; see the updateHistoryId call below.
   let transientFailure = false;
 
-  for (const ref of added) {
+  if (batch.more) {
+    // Said out loud, because a mailbox quietly draining a backlog looks exactly
+    // like a mailbox that is up to date.
+    console.warn(
+      `[gmail/webhook] ${note.emailAddress}: batch capped at ${batch.refs.length}; more waiting, cursor advances to ${batch.cursor}`,
+    );
+  }
+
+  for (const ref of batch.refs) {
     let msg;
     try {
       msg = await getMessage(accessToken, ref.id);
@@ -235,10 +243,16 @@ async function processNotification(note: GmailNotification): Promise<void> {
   // a message might still be readable next time — holding back lets Gmail's next
   // push retry it. A PERMANENTLY unreadable message never blocks this, which is
   // the whole point: a stuck cursor stops every future message, not just one.
+  //
+  // To the batch's OWN cursor, never to note.historyId: when the cap left
+  // messages behind, the notification's id is ahead of everything this run
+  // handled, and using it would mark that remainder as done. Advancing to what
+  // was actually covered is what lets a backlog drain over successive pushes
+  // instead of being skipped in one.
   if (transientFailure) {
     console.warn("[gmail/webhook] holding historyId back to retry a transient read failure");
   } else {
-    await updateHistoryId(id, note.historyId);
+    await updateHistoryId(id, batch.cursor);
   }
 
   // Best-effort AI enrichment for freshly-replied cards (suggested move, drafts,

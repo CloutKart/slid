@@ -19,6 +19,7 @@ import {
   extractBody,
   isInboundReply,
   isOutboundSend,
+  listAddedMessages,
   outboundVerdict,
   parseCalendarNotice,
   parseEmail,
@@ -367,6 +368,61 @@ async function main() {
   check("getEmailAccount decrypts tokens", acct?.refreshToken === "refresh-xyz" && acct?.accessToken === "access-abc");
   check("ownerForMailbox resolves the login email", (await ownerForMailbox("alice@cloutkart.com")) === ALICE_ID);
   check("ownerForMailbox unknown → null", (await ownerForMailbox("stranger@nowhere.com")) === null);
+
+  console.log("history batching (the cursor must always move forward):");
+  {
+    // The bug this exists to prevent: the cursor only advances after a batch is
+    // handled, so an unbounded batch that outlives the function timeout never
+    // finishes, never advances, and replays a window that only grows. A mailbox
+    // on a mail-warming pool hits that within days and then ingests nothing.
+    const realFetch = globalThis.fetch;
+    const record = (id: string, msgs: number) => ({
+      id,
+      messagesAdded: Array.from({ length: msgs }, (_, i) => ({
+        message: { id: `${id}-m${i}`, threadId: `t${id}` },
+      })),
+    });
+    const serve = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+
+    // 10 records of 5 messages = 50, past a cap of 20.
+    globalThis.fetch = (async () =>
+      serve({ history: Array.from({ length: 10 }, (_, i) => record(String(100 + i), 5)), historyId: "999" })) as typeof fetch;
+    try {
+      const capped = await listAddedMessages("tok", "50", 20);
+      check("the cap is respected", capped.refs.length === 20);
+      check("and it says more is waiting", capped.more === true);
+      // The cursor must name the last record actually COVERED. Using the
+      // notification's id here would mark the 30 messages left behind as done.
+      check("the cursor is the last record handled, not the newest", capped.cursor === "103");
+      check("…which is behind the mailbox's current id", Number(capped.cursor) < 999);
+      // Records are all-or-nothing: stopping inside one would strand the rest of
+      // that record's messages behind a cursor claiming they were handled.
+      check("no record is split", capped.refs.length % 5 === 0);
+
+      const drained = await listAddedMessages("tok", "50", 500);
+      check("a batch under the cap reports no remainder", drained.more === false);
+      check("…returns everything", drained.refs.length === 50);
+      check("…and takes the mailbox's own current id", drained.cursor === "999");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    // Duplicates across pages must not consume the cap twice.
+    let page = 0;
+    globalThis.fetch = (async () => {
+      page++;
+      return page === 1
+        ? serve({ history: [record("200", 3)], nextPageToken: "p2" })
+        : serve({ history: [record("200", 3)], historyId: "300" });
+    }) as typeof fetch;
+    try {
+      const deduped = await listAddedMessages("tok", "50", 100);
+      check("a message repeated across pages is counted once", deduped.refs.length === 3);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
 
   console.log("reply → card moves to Replied:");
   // Lucas is one of Alice's contacts (lucas@nordicstudio.co). Simulate his reply.
