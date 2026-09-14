@@ -424,6 +424,45 @@ async function main() {
     }
   }
 
+  console.log("concurrent pushes make ONE card, not two:");
+  {
+    // Two webhook invocations reading the same history window used to both miss
+    // the card and both insert one; the journal deduped the message, leaving an
+    // empty twin. Fire the same send twice at once, exactly as overlapping
+    // pushes do, and the board must end up with a single card carrying it.
+    const uniq = Date.now();
+    const send = {
+      recipient: { email: `race${uniq}@prospect.test`, name: "Race Prospect" },
+      threadId: `thread-race-${uniq}`,
+      messageId: `gmail-race-${uniq}`,
+      snippet: "hello",
+      subject: "Racing",
+      mayCreate: true,
+      tags: ["auto"],
+    };
+    const results = await Promise.all([
+      applyOutboundSend(ALICE_ID, send),
+      applyOutboundSend(ALICE_ID, send),
+      applyOutboundSend(ALICE_ID, send),
+    ]);
+    const board = await getBoard(ALICE, ALICE_ID);
+    const cards = board.filter((c) => c.email === send.recipient.email);
+    check("three simultaneous captures leave one card", cards.length === 1);
+    check("exactly one of them created it", results.filter((r) => r.created).length === 1);
+    check("the others journaled as duplicates of that same card",
+      results.filter((r) => r.duplicate).every((r) => r.contactId === cards[0]?.id));
+
+    // A reply and a send for one person arriving together take the same lock,
+    // so a stranger's first reply cannot race a send into two cards either.
+    const who = `both${uniq}@prospect.test`;
+    await Promise.all([
+      applyOutboundSend(ALICE_ID, { ...send, recipient: { email: who, name: null }, threadId: `t-both-${uniq}`, messageId: `m-both-out-${uniq}` }),
+      applyInboundReply(ALICE_ID, { senderEmail: who, threadId: `t-both-${uniq}`, messageId: `m-both-in-${uniq}`, snippet: "hi", mayCreate: true, tags: ["auto", "inbound"] }),
+    ]);
+    const after = (await getBoard(ALICE, ALICE_ID)).filter((c) => c.email === who);
+    check("a send and a reply racing for one person also make one card", after.length === 1);
+  }
+
   console.log("reply → card moves to Replied:");
   // Lucas is one of Alice's contacts (lucas@nordicstudio.co). Simulate his reply.
   // Unique ids per run so this is idempotent against a non-pristine DB.
