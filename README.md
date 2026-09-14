@@ -130,8 +130,11 @@ since a watch registered before this change still only reports `INBOX`.
 
 ## AI setup (Phase 4)
 
-1. Set `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default
-   `llama-3.1-8b-instant`). Without it the app runs fine and AI is simply off.
+1. Set at least one provider: `AI_*` (primary, e.g. Cerebras), `AI_FALLBACK_*`
+   (e.g. OpenRouter) and/or `GROQ_API_KEY` (optionally `GROQ_MODEL`, default
+   `openai/gpt-oss-120b`). They are tried in that order. A provider that returns
+   401/402/403/404 (bad key, no credit, retired model) is skipped for 10 minutes.
+   Without any provider the app runs fine and AI is simply off.
 2. Login now also requests the **`calendar.events`** scope so the "add to
    calendar" prompt can write events — existing users must **sign in again** to
    grant it (the same re-consent that enables Gmail).

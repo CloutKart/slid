@@ -9,6 +9,15 @@ import { STAGES, type Draft, type Intent, type LeadContext, type SchedulingPropo
 
 type Msg = { role: "system" | "user"; content: string };
 type Provider = { name: string; baseUrl: string; model: string; key: string };
+type ChatOpts = {
+  json?: boolean;
+  temperature?: number;
+  timeoutMs?: number;
+  /** Output cap. Also stops OpenRouter reserving the model's whole output window against credits. */
+  maxTokens?: number;
+  /** gpt-oss reasoning depth. "low" is ~3x fewer tokens and ~40% faster than the default. */
+  reasoning?: "low" | "medium" | "high";
+};
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -17,13 +26,23 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *  request for five minutes. */
 const MAX_BACKOFF_MS = 8000;
 
-/** How long a single provider call may take before we give up and fail over.
- *  Drafting is the heavy one (three tones); the small JSON calls are quick. */
+/** How long a single provider call may take before we give up and fail over. */
 const DEFAULT_TIMEOUT_MS = 12_000;
+/** Drafting is the heavy one (three tones); the small JSON calls are quick. */
 const DRAFT_TIMEOUT_MS = 25_000;
+const DEFAULT_MAX_TOKENS = 1024;
+
+/** A provider that answers 401/402/403/404 (bad key, out of credit, retired
+ *  model) will keep doing so. Skip it for a while instead of paying its
+ *  round-trip on every request. */
+const PROVIDER_COOLDOWN_MS = 10 * 60_000;
+const DEAD_STATUSES = new Set([401, 402, 403, 404]);
+const cooldownUntil = new Map<string, number>();
 
 /** Parse a rate-limit "Please try again in 940ms / 1.2s" hint into ms. */
-function retryAfterMs(body: string): number | null {
+function retryAfterMs(body: string, header?: string | null): number | null {
+  const secs = header ? Number(header) : NaN;
+  if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
   const m = body.match(/try again in ([\d.]+)\s*(ms|s)/i);
   if (!m) return null;
   const ms = m[2].toLowerCase() === "s" ? parseFloat(m[1]) * 1000 : parseFloat(m[1]);
@@ -33,14 +52,14 @@ function retryAfterMs(body: string): number | null {
 /**
  * Ordered list of OpenAI-compatible providers, tried in sequence with fail-over.
  * Read at call time so tests/env changes take effect without a restart.
- *   AI_*           → primary (e.g. OpenRouter)
- *   AI_FALLBACK_*  → secondary (e.g. Cerebras direct)
- *   GROQ_*         → final fallback (legacy default)
+ *   AI_*           → primary (e.g. Cerebras)
+ *   AI_FALLBACK_*  → secondary (e.g. OpenRouter)
+ *   GROQ_*         → final fallback
  */
 function providers(): Provider[] {
   const out: Provider[] = [];
   const add = (name: string, key?: string, baseUrl?: string, model?: string) => {
-    if (key && baseUrl && model) out.push({ name, key, baseUrl, model });
+    if (key && baseUrl && model) out.push({ name, key, baseUrl: baseUrl.replace(/\/$/, ""), model });
   };
   add("primary", process.env.AI_API_KEY, process.env.AI_BASE_URL, process.env.AI_MODEL);
   add("fallback", process.env.AI_FALLBACK_API_KEY, process.env.AI_FALLBACK_BASE_URL, process.env.AI_FALLBACK_MODEL);
@@ -48,8 +67,9 @@ function providers(): Provider[] {
     out.push({
       name: "groq",
       key: process.env.GROQ_API_KEY,
-      baseUrl: process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1",
-      model: process.env.GROQ_MODEL || "llama-3.1-8b-instant",
+      baseUrl: (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, ""),
+      // llama-3.1-8b-instant was retired on Groq; gpt-oss-120b matches the primary model.
+      model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
     });
   }
   return out;
@@ -59,23 +79,48 @@ export function aiEnabled(): boolean {
   return providers().length > 0;
 }
 
+/** Provider-specific request body: token cap, reasoning depth, routing. */
+function requestBody(p: Provider, messages: Msg[], opts: ChatOpts): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: p.model,
+    messages,
+    temperature: opts.temperature ?? 0.3,
+    max_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
+  };
+  if (opts.json) body.response_format = { type: "json_object" };
+
+  const openrouter = p.baseUrl.includes("openrouter");
+  if (/gpt-oss/i.test(p.model)) {
+    const effort = opts.reasoning ?? "low";
+    if (openrouter) {
+      // exclude: don't ship the reasoning text back — we only read content.
+      body.reasoning = { effort, exclude: true };
+    } else {
+      body.reasoning_effort = effort; // Cerebras + Groq
+      if (p.baseUrl.includes("groq.com")) body.include_reasoning = false;
+    }
+  }
+  if (openrouter) {
+    // Fastest backend, and only ones that honour every parameter we send
+    // (several gpt-oss hosts silently ignore response_format).
+    body.provider = { sort: "throughput", require_parameters: true };
+  }
+  return body;
+}
+
 /**
- * One provider call. Fail-over strategy tuned for slid's bursty, latency-sensitive
- * load: a provider that still has a fallback behind it **spills immediately on a
- * rate limit (429)** — no point waiting on a throttled provider when another is
- * ready — and retries at most once on a transient 5xx. The LAST provider (nowhere
- * to spill) backs off and retries in place. Throws so the caller can fail over.
+ * One provider call. A provider that still has a fallback behind it **spills
+ * immediately on a rate limit (429)** — no point waiting on a throttled
+ * provider when another is ready — and retries at most once on a transient
+ * 5xx. The LAST provider (nowhere to spill) backs off and retries in place.
+ * Throws so the caller can fail over.
  */
-async function callProvider(
-  p: Provider,
-  messages: Msg[],
-  opts: { json?: boolean; temperature?: number; timeoutMs?: number },
-  isLast: boolean,
-): Promise<string> {
+async function callProvider(p: Provider, messages: Msg[], opts: ChatOpts, isLast: boolean): Promise<string> {
   const headers: Record<string, string> = { Authorization: `Bearer ${p.key}`, "content-type": "application/json" };
   if (p.baseUrl.includes("openrouter")) headers["X-Title"] = "slid";
   const maxAttempts = isLast ? 6 : 2;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const payload = JSON.stringify(requestBody(p, messages, opts));
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     try {
@@ -86,14 +131,7 @@ async function callProvider(
         // platform kills the whole function — no fail-over, no error, just a
         // spinner. A timeout is treated as transient so the chain still spills.
         signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          model: p.model,
-          messages,
-          temperature: opts.temperature ?? 0.3,
-          ...(opts.json ? { response_format: { type: "json_object" } } : {}),
-          // OpenRouter-only: route to the highest-throughput backend for the model.
-          ...(p.baseUrl.includes("openrouter") ? { provider: { sort: "throughput" } } : {}),
-        }),
+        body: payload,
       });
     } catch (err) {
       const timedOut = (err as Error)?.name === "TimeoutError" || (err as Error)?.name === "AbortError";
@@ -107,35 +145,46 @@ async function callProvider(
     }
 
     if (res.ok) {
-      const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-      return json.choices?.[0]?.message?.content ?? "";
+      const json = (await res.json()) as { choices?: { finish_reason?: string; message?: { content?: string | null } }[] };
+      const choice = json.choices?.[0];
+      const content = choice?.message?.content ?? "";
+      // An empty answer (e.g. the cap was spent on reasoning) is a failure, not a result.
+      if (!content.trim()) throw new Error(`${p.name} empty response (finish_reason: ${choice?.finish_reason ?? "none"})`);
+      return content;
     }
     const body = await res.text();
+    if (DEAD_STATUSES.has(res.status)) {
+      cooldownUntil.set(p.name, Date.now() + PROVIDER_COOLDOWN_MS);
+      throw new Error(`${p.name} ${res.status} (skipping for ${PROVIDER_COOLDOWN_MS / 60_000}m): ${body.slice(0, 300)}`);
+    }
     const transient = res.status === 429 || res.status >= 500;
     const spillNow = !isLast && res.status === 429; // fail over instantly on rate limit
     if (transient && !spillNow && attempt < maxAttempts - 1) {
       // The provider's own hint wins, but never past MAX_BACKOFF_MS — a long
       // "try again in …" is a reason to give up on it, not to sit and wait.
-      const hinted = res.status === 429 ? retryAfterMs(body) : null;
+      const hinted = res.status === 429 ? retryAfterMs(body, res.headers.get("retry-after")) : null;
       const wait = Math.min(MAX_BACKOFF_MS, hinted ?? 500 * 2 ** attempt);
       await sleep(wait + 250);
       continue;
     }
-    throw new Error(`${p.name} ${res.status}: ${body}`);
+    throw new Error(`${p.name} ${res.status}: ${body.slice(0, 500)}`);
   }
 }
 
-async function groqChat(
-  messages: Msg[],
-  opts: { json?: boolean; temperature?: number; timeoutMs?: number } = {},
-): Promise<string> {
-  const provs = providers();
-  if (!provs.length) throw new Error("No AI provider configured (set AI_API_KEY or GROQ_API_KEY)");
+async function groqChat(messages: Msg[], opts: ChatOpts = {}): Promise<string> {
+  const all = providers();
+  if (!all.length) throw new Error("No AI provider configured (set AI_API_KEY or GROQ_API_KEY)");
+  // Skip providers in cooldown — unless that would leave nothing to try.
+  const now = Date.now();
+  const live = all.filter((p) => (cooldownUntil.get(p.name) ?? 0) <= now);
+  const provs = live.length ? live : all;
   let lastErr: unknown;
   for (let i = 0; i < provs.length; i++) {
     const isLast = i === provs.length - 1;
     try {
-      return await callProvider(provs[i], messages, opts, isLast);
+      const out = await callProvider(provs[i], messages, opts, isLast);
+      cooldownUntil.delete(provs[i].name);
+      return out;
     } catch (err) {
       lastErr = err;
       if (!isLast) console.error(`[ai] "${provs[i].name}" → failing over:`, (err as Error).message);
@@ -720,6 +769,8 @@ export async function refineDraft(ctx: LeadContext, current: string, instruction
       json: true,
       temperature: 0.5,
       timeoutMs: DRAFT_TIMEOUT_MS,
+      maxTokens: 2048,
+      reasoning: "medium",
     }),
   );
 }
@@ -740,7 +791,7 @@ export async function nlSearchFilter(q: string): Promise<SearchFilter | null> {
  */
 async function draftsWithDeslop(ctx: LeadContext, prompt: Msg[]): Promise<Draft[]> {
   const drafts = parseDrafts(
-    await groqChat(prompt, { json: true, temperature: 0.7, timeoutMs: DRAFT_TIMEOUT_MS }),
+    await groqChat(prompt, { json: true, temperature: 0.7, timeoutMs: DRAFT_TIMEOUT_MS, maxTokens: 2048, reasoning: "medium" }),
   );
   if (drafts.length === 0) return drafts;
 
@@ -753,6 +804,8 @@ async function draftsWithDeslop(ctx: LeadContext, prompt: Msg[]): Promise<Draft[
         json: true,
         temperature: 0.7,
         timeoutMs: DRAFT_TIMEOUT_MS,
+      maxTokens: 2048,
+      reasoning: "medium",
       }),
     );
     if (rewritten.length === 0) return drafts;
