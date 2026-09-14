@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { pool, withUser, type Identity } from "@/lib/db";
 import { decryptToken, encryptToken } from "@/lib/crypto";
 import { recipientDisplayName, refreshAccessToken, watchMailbox } from "@/lib/gmail";
@@ -347,12 +348,41 @@ export type InboundReply = {
  * the Gmail thread id. Matches by thread id first, else by the prospect's email
  * on an email-channel card. Idempotent per Gmail message id.
  */
+/**
+ * Serialise every find-or-create for one person on one board.
+ *
+ * Gmail can deliver two pushes for a mailbox close enough together that both
+ * webhook invocations read the same history window. Each then looks for the
+ * card, each finds nothing — the other's INSERT has not committed yet — and
+ * each inserts one. The journal insert dedupes on the Gmail message id, so the
+ * loser writes no history, and what is left is a second, empty card for the
+ * same person on the same thread. That is what rounak@clout-kart.com's board
+ * showed: nine pairs created 40–500 ms apart, the second of each with nothing
+ * attached.
+ *
+ * A transaction-scoped advisory lock makes the second invocation wait for the
+ * first to commit; its SELECT then runs on a fresh snapshot, sees the card, and
+ * journals onto it. Released automatically at COMMIT or ROLLBACK, so nothing
+ * can leak it.
+ *
+ * A lock rather than a UNIQUE index, because a person can legitimately keep two
+ * hand-made cards with one address, and an index would turn that into an error
+ * in addContact. One key per call, so two callers can never take locks in
+ * opposite orders and deadlock.
+ */
+async function lockPerson(client: PoolClient, ownerId: string, email: string): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `capture:${ownerId}:${email.trim().toLowerCase()}`,
+  ]);
+}
+
 export async function applyInboundReply(
   ownerId: string,
   r: InboundReply,
 ): Promise<{ matched: boolean; duplicate?: boolean; created?: boolean; contactId?: string }> {
   const id: Identity = { userId: ownerId, role: "member" };
   return withUser(id, async (client) => {
+    await lockPerson(client, ownerId, r.senderEmail);
     const found = await client.query<{ id: string }>(
       `SELECT id FROM contact
        WHERE owner_id = $1
@@ -455,6 +485,7 @@ export async function applyOutboundSend(
 ): Promise<{ matched: boolean; created?: boolean; duplicate?: boolean; contactId?: string }> {
   const id: Identity = { userId: ownerId, role: "member" };
   return withUser(id, async (client) => {
+    await lockPerson(client, ownerId, s.recipient.email);
     const found = await client.query<{ id: string }>(
       `SELECT id FROM contact
        WHERE owner_id = $1
